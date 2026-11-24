@@ -43,66 +43,120 @@ pub struct ResolvedPath {
     pub profile: Option<String>,
 }
 
-/// Logical metadata and path mapping, with the same operations as Python MSC.
-/// Implementations may perform network I/O and coordinate their own allocations,
-/// staging, and commits across concurrent callers.
+/// Access file metadata and map logical paths to physical storage, following
+/// Python MSC's metadata provider interface.
+///
+/// Providers may perform network I/O. Providers that share a catalog across
+/// clients must coordinate committed mapping changes with those clients.
 #[async_trait]
 pub trait MetadataProvider: Send + Sync {
-    /// List committed logical objects under a directory, with lexical bounds and filtering.
+    /// List committed objects under the path selected by `options`.
+    ///
+    /// The path must identify a file or directory. The lower key bound is
+    /// exclusive and the upper bound is inclusive. Neither bound has to exist.
+    /// Options also control whether directories and attributes are returned and
+    /// whether an attribute filter is applied. Including attributes may cost
+    /// additional work.
     async fn list_objects(&self, options: ListOptions) -> Result<MetadataStream>;
 
-    /// Get file or directory metadata, optionally including staged changes.
+    /// Return metadata for an object or directory at `path`.
+    ///
+    /// If the path does not match a file, check whether it identifies a
+    /// directory with descendants and return directory metadata. Return
+    /// `NotFound` if neither exists. Set `include_pending` to include
+    /// uncommitted changes. Preserve the physical source version when known.
     async fn get_object_metadata(
         &self,
         path: &str,
         include_pending: bool,
     ) -> Result<ObjectMetadata>;
 
-    /// Match committed logical keys by pattern and an optional attribute expression.
+    /// Return committed logical keys that match a wildcard pattern such as
+    /// `*.txt` and an optional attribute filter expression.
     async fn glob(
         &self,
         pattern: &str,
         attribute_filter_expression: Option<&str>,
     ) -> Result<Vec<ObjectPath>>;
 
-    /// Resolve a logical key in committed metadata, following logical symlinks.
+    /// Resolve the user-facing `logical_path` in committed metadata, following
+    /// logical symlinks.
+    ///
+    /// Return the physical storage path for an existing object, along with its
+    /// state. For a deleted or untracked object, the logical path is typically
+    /// returned as a fallback.
     async fn realpath(&self, logical_path: &str) -> Result<ResolvedPath>;
 
-    /// Allocate a physical key for a new object or overwrite.
+    /// Rust extension for planning a deletion from one committed catalog view.
+    /// Return `None` to retain physical bytes and remove only the logical entry.
+    ///
+    /// Return a physical target only for an exclusively owned regular file.
+    /// The provider must ensure the target cannot be reassigned, overwritten,
+    /// or shared while the delete and subsequent metadata staging are in flight.
+    async fn resolve_delete_target(&self, path: &str) -> Result<Option<ResolvedPath>> {
+        let entry = self.get_object_metadata(path, false).await?;
+        if entry.kind == ObjectKind::Directory {
+            return Err(MscError::unsupported("logical directory deletion"));
+        }
+        if self.should_use_soft_delete() || entry.kind == ObjectKind::Symlink {
+            return Ok(None);
+        }
+        Err(MscError::unsupported(
+            "hard delete without exclusive catalog ownership",
+        ))
+    }
+
+    /// Allocate a physical storage path for writing a new or overwritten object.
+    ///
+    /// The provider can rewrite the logical path or allocate a unique key for
+    /// deduplication or versioning. When `for_overwrite` is true, the requested
+    /// path is for an existing logical object. The returned state describes
+    /// whether the logical object exists in the committed view. Coordinate
+    /// allocation and staging across clients that share the catalog.
     async fn generate_physical_path(
         &self,
-        _logical_path: &str,
-        _for_overwrite: bool,
+        logical_path: &str,
+        for_overwrite: bool,
     ) -> Result<ResolvedPath> {
+        let _ = (logical_path, for_overwrite);
         Err(MscError::unsupported("metadata write path allocation"))
     }
 
-    /// Stage an idempotent addition or update using metadata for the physical object.
-    async fn add_file(&self, _path: &str, _metadata: ObjectMetadata) -> Result<()> {
+    /// Track the file at the user-facing `path` using its physical storage
+    /// metadata. Listings may omit the change until [`Self::commit_updates`].
+    /// Repeated calls must be safe.
+    async fn add_file(&self, path: &str, metadata: ObjectMetadata) -> Result<()> {
+        let _ = (path, metadata);
         Err(MscError::unsupported("metadata addition"))
     }
 
-    /// Stage an idempotent removal by logical key.
-    async fn remove_file(&self, _path: &str) -> Result<()> {
+    /// Remove the file tracked at the user-facing `path`. Listings may keep the
+    /// entry until [`Self::commit_updates`]. Repeated calls must be safe.
+    async fn remove_file(&self, path: &str) -> Result<()> {
+        let _ = path;
         Err(MscError::unsupported("metadata removal"))
     }
 
-    /// Persist staged updates and make them visible to committed readers.
+    /// Persist staged metadata changes and make them visible to committed readers.
     async fn commit_updates(&self) -> Result<()> {
         Err(MscError::unsupported("metadata commit"))
     }
 
-    /// Whether the provider supports mutations.
+    /// Return true if the provider supports writes.
     fn is_writable(&self) -> bool {
         false
     }
 
-    /// Whether the provider permits overwriting a tracked path.
+    /// Return true if the provider permits overwriting existing files. In that
+    /// case, [`Self::add_file`] accepts an existing logical path.
     fn allow_overwrites(&self) -> bool {
         false
     }
 
-    /// Whether removals retain physical data and record a deleted logical state.
+    /// Return true to keep physical data and mark the logical entry as
+    /// [`ResolvedPathState::Deleted`]. Deleted entries are hidden from listings.
+    /// When false, a hard delete can remove the physical file if the provider
+    /// confirms exclusive ownership through [`Self::resolve_delete_target`].
     fn should_use_soft_delete(&self) -> bool {
         false
     }
