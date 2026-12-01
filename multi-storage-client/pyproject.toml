@@ -117,7 +117,7 @@ ray = [
     "ray>=2.56,<3"
 ]
 torch = [
-    "torch>=2.13,<3"
+    "torch>=2.15.0,<3"
 ]
 
 [dependency-groups]
