@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import posixpath
+import uuid
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -286,10 +287,12 @@ class ManifestMetadataProvider(MetadataProvider):
         format_handler = get_format_handler(manifest_format)
         suffix = format_handler.get_file_suffix()
 
-        # We currently write only one part by default.
+        # A published index must keep pointing to the same part even if a later
+        # publication reuses the timestamped index path.
         part_sequence_number = 1
         manifest_part_file_path = os.path.join(
             MANIFEST_PARTS_CHILD_DIR,
+            uuid.uuid4().hex,
             f"{MANIFEST_PART_PREFIX}{part_sequence_number:0{SEQUENCE_PADDING}}{suffix}",
         )
 

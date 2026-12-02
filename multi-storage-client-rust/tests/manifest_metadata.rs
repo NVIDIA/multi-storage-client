@@ -77,6 +77,43 @@ async fn keys(provider: &dyn MetadataProvider, options: ListOptions) -> Vec<Obje
 }
 
 #[tokio::test]
+async fn manifest_listing_distinguishes_an_exact_file_from_a_directory_prefix() {
+    let root = tempfile::tempdir().unwrap();
+    snapshot(
+        root.path(),
+        "snapshot",
+        r#"{"version":"1","parts":[{"path":"parts/files.jsonl"}]}"#,
+        concat!(
+            r#"{"key":"a","size_bytes":1,"last_modified":"2026-10-01T00:00:00Z"}"#,
+            "\n",
+            r#"{"key":"a/b","size_bytes":1,"last_modified":"2026-10-01T00:00:00Z"}"#,
+            "\n",
+            r#"{"key":"a-sibling","size_bytes":1,"last_modified":"2026-10-01T00:00:00Z"}"#,
+        ),
+    );
+    let manifest = ManifestMetadataProvider::load(&client(root.path()).await, "snapshot")
+        .await
+        .unwrap();
+    let mapped = builder(root.path())
+        .with_metadata_provider(Arc::new(manifest))
+        .build()
+        .await
+        .unwrap();
+
+    for (path, expected) in [("a", key("a")), ("a/", key("a/b"))] {
+        let keys: Vec<_> = mapped
+            .list(ListOptions::for_path(path).unwrap())
+            .await
+            .unwrap()
+            .map_ok(|entry| entry.key)
+            .try_collect()
+            .await
+            .unwrap();
+        assert_eq!(keys, [expected]);
+    }
+}
+
+#[tokio::test]
 async fn bounded_manifest_directories_include_timestamps_from_later_descendants() {
     let root = tempfile::tempdir().unwrap();
     snapshot(

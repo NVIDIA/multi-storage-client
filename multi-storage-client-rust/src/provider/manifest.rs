@@ -144,9 +144,10 @@ pub struct ManifestMetadataProvider {
 impl ManifestMetadataProvider {
     /// Load a concrete JSON index, a directory containing the index, or the newest
     /// snapshot below the directory's `.msc_manifests` tree. An explicit index
-    /// selects an index key. Publishers must keep the index and its parts
-    /// immutable for readers to see a consistent publication. The index stores
-    /// part paths relative to its parent directory.
+    /// selects an index key. Each load reads the index once and uses the part
+    /// paths from that publication. Publishers must keep referenced parts
+    /// immutable, including when publishing a replacement index at the same key.
+    /// Part paths are relative to the index's parent directory.
     /// Part paths and file keys must be canonical to preserve object identity.
     ///
     /// # Errors
@@ -388,7 +389,8 @@ impl MetadataProvider for ManifestMetadataProvider {
         let filter = AttributeFilter::compile(options.attribute_filter_expression.as_deref())?;
         let snapshot = self.clone();
         Ok(Box::pin(try_stream! {
-            if let Some(record) = snapshot.records.get(&options.prefix)
+            if !options.prefix_is_directory
+                && let Some(record) = snapshot.records.get(&options.prefix)
                 && record.metadata.kind != ObjectKind::Directory
             {
                 if options.contains(&options.prefix) && matches(&record.metadata, filter.as_ref()) {

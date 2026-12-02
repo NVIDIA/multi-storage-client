@@ -159,7 +159,7 @@ impl Drop for Server {
 
 #[tokio::test]
 async fn manifest_reads_python_index_and_relative_parts_from_s3() {
-    let index = br#"{"version":"1","parts":[{"path":"parts/first.jsonl"},{"path":"parts/link.jsonl"},{"path":"parts/empty.jsonl"}]}"#;
+    let index = br#"{"version":"1","parts":[{"path":"parts/0f970b15df5c4349922b9ae82491cca5/first.jsonl"},{"path":"parts/link.jsonl"},{"path":"parts/empty.jsonl"}]}"#;
     let first = br#"{"key":"logical/file","size_bytes":42,"last_modified":"2026-10-01T00:00:00Z","physical_path":"physical/file"}"#;
     let second =
         br#"{"key":"logical/second","size_bytes":3,"last_modified":"2026-10-01T00:00:00Z"}"#;
@@ -224,8 +224,14 @@ async fn manifest_reads_python_index_and_relative_parts_from_s3() {
         [
             ("HEAD", "/bucket/base/snapshots/msc_manifest_index.json"),
             ("GET", "/bucket/base/snapshots/msc_manifest_index.json"),
-            ("HEAD", "/bucket/base/snapshots/parts/first.jsonl"),
-            ("GET", "/bucket/base/snapshots/parts/first.jsonl"),
+            (
+                "HEAD",
+                "/bucket/base/snapshots/parts/0f970b15df5c4349922b9ae82491cca5/first.jsonl"
+            ),
+            (
+                "GET",
+                "/bucket/base/snapshots/parts/0f970b15df5c4349922b9ae82491cca5/first.jsonl"
+            ),
             ("HEAD", "/bucket/base/snapshots/parts/link.jsonl"),
             ("HEAD", "/bucket/base/snapshots/parts/second.jsonl"),
             ("GET", "/bucket/base/snapshots/parts/second.jsonl"),
@@ -245,6 +251,35 @@ fn page(contents: &str) -> String {
     format!(
         "<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">{contents}</ListBucketResult>"
     )
+}
+
+#[tokio::test]
+async fn recursive_directory_path_uses_a_delimiter_in_the_s3_prefix() {
+    let contents = [object("base/a/"), object("base/a/b")].concat();
+    let server = Server::start(vec![page(&contents)]).await;
+    let entries: Vec<_> = server
+        .client()
+        .await
+        .list(ListOptions {
+            include_directories: true,
+            ..ListOptions::for_path("a/").unwrap()
+        })
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].key.as_str(), "a/b");
+
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let listing = url::Url::parse(&format!("{}{}", server.endpoint, requests[0].target)).unwrap();
+    assert!(
+        listing
+            .query_pairs()
+            .any(|(key, value)| key == "prefix" && value == "base/a/")
+    );
 }
 
 #[tokio::test]

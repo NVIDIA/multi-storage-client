@@ -26,6 +26,7 @@ import pytest
 from multistorageclient import StorageClient, StorageClientConfig
 from multistorageclient.providers.manifest_metadata import (
     DEFAULT_MANIFEST_BASE_DIR,
+    MANIFEST_INDEX_FILENAME,
     ManifestMetadataProvider,
 )
 from multistorageclient.providers.manifest_object_metadata import ManifestObjectMetadata
@@ -47,6 +48,40 @@ def test_manifest_metadata_loads_buffer_content(buffer_type):
     metadata = provider.get_object_metadata("file.txt")
     assert metadata.content_length == 3
     assert storage_provider.get_object.call_count == 2
+
+
+def test_manifest_parts_survive_republishing_the_same_index(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    clock = MagicMock(wraps=datetime)
+    clock.now.return_value = now
+    monkeypatch.setattr("multistorageclient.providers.manifest_metadata.datetime", clock)
+
+    objects: dict[str, bytes] = {}
+    storage_provider = MagicMock()
+    storage_provider.is_file.side_effect = objects.__contains__
+    storage_provider.glob.return_value = []
+    storage_provider.get_object.side_effect = objects.__getitem__
+    storage_provider.put_object.side_effect = objects.__setitem__
+    publisher = ManifestMetadataProvider(storage_provider, "data", writable=True)
+    publisher.add_file("first", ObjectMetadata(key="first", content_length=1, last_modified=now))
+    publisher.commit_updates()
+
+    index = os.path.join("data", DEFAULT_MANIFEST_BASE_DIR, now.isoformat(timespec="seconds"), MANIFEST_INDEX_FILENAME)
+
+    def get_during_republish(path: str) -> bytes:
+        body = objects[path]
+        if path == index:
+            publisher.add_file("second", ObjectMetadata(key="second", content_length=2, last_modified=now))
+            publisher.commit_updates()
+        return body
+
+    storage_provider.get_object.side_effect = get_during_republish
+    first = ManifestMetadataProvider(storage_provider, index)
+    storage_provider.get_object.side_effect = objects.__getitem__
+    latest = ManifestMetadataProvider(storage_provider, index)
+
+    assert [entry.key for entry in first.list_objects("")] == ["first"]
+    assert [entry.key for entry in latest.list_objects("")] == ["first", "second"]
 
 
 @pytest.mark.parametrize(

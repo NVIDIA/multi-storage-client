@@ -307,6 +307,7 @@ impl StorageClient {
     }
 
     /// Return provider-ordered metadata. File-only streams resume after their last key.
+    /// Use [`ListOptions::for_path`] to retain a trailing slash for directory selection.
     ///
     /// # Errors
     /// Returns invalid listing bounds; provider/ordering errors appear in the stream.

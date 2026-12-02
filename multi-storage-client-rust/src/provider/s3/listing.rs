@@ -67,7 +67,7 @@ async fn fetch_page(
     max_keys: usize,
 ) -> Result<Page> {
     let path = provider.path(&options.prefix)?;
-    let prefix = if options.recursive && !options.prefix.is_root() {
+    let prefix = if options.recursive && !options.prefix.is_root() && !options.prefix_is_directory {
         path.to_string()
     } else if path.as_ref().is_empty() {
         String::new()
@@ -202,7 +202,10 @@ impl Listing {
             let Some(key) = self.key(raw)? else {
                 continue;
             };
-            if directory && !self.options.include_directories {
+            if directory
+                && (!self.options.include_directories
+                    || (self.options.prefix_is_directory && key == self.options.prefix))
+            {
                 continue;
             }
             let mut metadata = if directory {

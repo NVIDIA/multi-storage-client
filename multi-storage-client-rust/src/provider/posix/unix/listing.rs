@@ -55,13 +55,13 @@ impl Listing {
             let provider = self.provider.clone();
             let key = self.options.prefix.clone();
             match blocking(move || provider.metadata_with_attributes(&key, false)).await {
-                Ok(metadata) => self
-                    .pending
-                    .push_back(if metadata.kind == ObjectKind::Directory {
-                        Pending::Expand(metadata.key)
-                    } else {
-                        Pending::Object(metadata)
-                    }),
+                Ok(metadata) if metadata.kind == ObjectKind::Directory => {
+                    self.pending.push_back(Pending::Expand(metadata.key));
+                }
+                Ok(metadata) if !self.options.prefix_is_directory => {
+                    self.pending.push_back(Pending::Object(metadata));
+                }
+                Ok(_) => {}
                 Err(error)
                     if matches!(error.kind, ErrorKind::NotFound | ErrorKind::Unsupported) => {}
                 Err(error) => return Err(error),

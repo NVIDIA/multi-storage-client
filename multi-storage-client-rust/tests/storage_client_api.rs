@@ -787,6 +787,11 @@ async fn listings_respect_exact_paths_bounds_and_directory_options() {
         ["data/a.txt"]
     );
     assert!(
+        keys(&client, ListOptions::for_path("data/a.txt/").unwrap())
+            .await
+            .is_empty()
+    );
+    assert!(
         keys(
             &client,
             ListOptions {
