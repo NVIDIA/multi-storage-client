@@ -5,7 +5,24 @@
 #
 
 reviews:
-  profile: chill
+  profile: quiet
   auto_review:
     enabled: true
+  path_instructions:
+    - path: "multi-storage-client-rust/**"
+      instructions: |
+        Report only high-impact correctness bugs introduced by this PR.
+        Focus on wrong results, data loss or corruption, broken API contracts,
+        and concurrency or error-handling bugs with concrete impact.
 
+        For behavior shared by Python and Rust, treat the Python implementation
+        in multi-storage-client/src/multistorageclient/ and its tests in
+        multi-storage-client/tests/ as the source of truth. Check the relevant
+        Python code or tests before reporting a compatibility regression.
+        Honor explicitly documented Rust-specific behavior.
+
+        For each finding, identify the triggering input or execution path and
+        explain the observable failure. For a compatibility regression, cite
+        the Python code or test that establishes the expected behavior.
+        Skip style, naming, refactoring, documentation-only feedback,
+        and speculative edge cases.
