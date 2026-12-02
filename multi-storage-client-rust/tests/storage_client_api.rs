@@ -1289,9 +1289,21 @@ async fn mapped_batch_delete_stages_completed_chunks_before_malformed_results() 
     assert_eq!(result.failed[0].error.kind, ErrorKind::Integrity);
     mapped.commit_updates().await.unwrap();
     for path in &paths[..1000] {
-        assert!(!mapped.is_file(path).await.unwrap());
+        assert_eq!(
+            mapped
+                .info(path, InfoOptions::default())
+                .await
+                .unwrap_err()
+                .kind,
+            ErrorKind::NotFound
+        );
     }
-    assert!(mapped.is_file(&paths[1000]).await.unwrap());
+    assert!(
+        mapped
+            .info(&paths[1000], InfoOptions::default())
+            .await
+            .is_ok()
+    );
 }
 
 #[tokio::test]

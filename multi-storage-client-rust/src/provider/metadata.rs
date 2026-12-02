@@ -17,7 +17,7 @@
 use super::StorageProvider;
 use crate::{
     ErrorKind, InfoOptions, ListOptions, MetadataStream, MscError, ObjectKind, ObjectMetadata,
-    ObjectPath, Result,
+    ObjectPath, Result, SourceVersion,
 };
 use async_trait::async_trait;
 
@@ -41,6 +41,15 @@ pub struct ResolvedPath {
     pub state: ResolvedPathState,
     /// Optional name of the physical storage profile. `None` uses the current profile.
     pub profile: Option<String>,
+}
+
+/// Physical file selected for a hard delete from one committed catalog view.
+#[derive(Clone, Debug)]
+pub struct ResolvedDeleteTarget {
+    /// Resolved physical file with state [`ResolvedPathState::Exists`].
+    pub path: ResolvedPath,
+    /// Version tracked by that same catalog entry, if known.
+    pub source_version: Option<SourceVersion>,
 }
 
 /// Access file metadata and map logical paths to physical storage, following
@@ -91,9 +100,10 @@ pub trait MetadataProvider: Send + Sync {
     /// Return `None` to retain physical bytes and remove only the logical entry.
     ///
     /// Return a physical target only for an exclusively owned regular file.
+    /// Select the path and its tracked source version from the same catalog view.
     /// The provider must ensure the target cannot be reassigned, overwritten,
     /// or shared while the delete and subsequent metadata staging are in flight.
-    async fn resolve_delete_target(&self, path: &str) -> Result<Option<ResolvedPath>> {
+    async fn resolve_delete_target(&self, path: &str) -> Result<Option<ResolvedDeleteTarget>> {
         let entry = self.get_object_metadata(path, false).await?;
         if entry.kind == ObjectKind::Directory {
             return Err(MscError::unsupported("logical directory deletion"));

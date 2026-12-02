@@ -246,12 +246,25 @@ impl StorageClient {
             }
             result => result?,
         };
-        if target.is_none() && !options.is_unconditional() {
-            return Err(MscError::unsupported("conditional metadata-only deletion"));
+        let Some(target) = target else {
+            if !options.is_unconditional() {
+                return Err(MscError::unsupported("conditional metadata-only deletion"));
+            }
+            return Ok(None);
+        };
+        if let Some(requested) = &options.version {
+            let tracked = target.source_version.as_ref().ok_or_else(|| {
+                MscError::unsupported("generation-qualified deletion without a catalog version")
+            })?;
+            if requested != tracked {
+                return Err(MscError::new(
+                    ErrorKind::PreconditionFailed,
+                    "delete version differs from the committed logical object",
+                )
+                .context("delete", "metadata", path));
+            }
         }
-        target
-            .map(|target| self.existing_physical_path(target))
-            .transpose()
+        self.existing_physical_path(target.path).map(Some)
     }
 
     pub(super) async fn delete_many_mapped(

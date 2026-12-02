@@ -401,6 +401,107 @@ async fn copy_http_success_requires_completed_xml_publication() {
 }
 
 #[tokio::test]
+async fn mapped_versioned_deletes_require_the_committed_source_version() {
+    let deleted = || Response {
+        status: 204,
+        headers: String::new(),
+        body: String::new(),
+    };
+    let server = Server::new(vec![
+        Response::head("\"latest\"", "v2", "backend"),
+        deleted(),
+        deleted(),
+    ])
+    .await;
+    let provider = server.provider();
+    let tracked = multi_storage_client::SourceVersion {
+        scope: provider.backend_fingerprint(),
+        value: "version:v2".into(),
+    };
+    let mut report = ObjectMetadata::file(key("physical/report"), 4);
+    report.source_version = Some(tracked.clone());
+    let mut batch = report.clone();
+    batch.key = key("physical/batch");
+    let catalog = WritableMetadata::with_entries(
+        [
+            ("report", report),
+            ("batch", batch),
+            ("unknown", ObjectMetadata::file(key("physical/unknown"), 4)),
+        ],
+        None,
+    );
+    let client = StorageClientBuilder::from_provider(Arc::new(provider))
+        .with_metadata_provider(Arc::new(catalog))
+        .build()
+        .await
+        .unwrap();
+    let historical = DeleteOptions {
+        version: Some(multi_storage_client::SourceVersion {
+            scope: tracked.scope.clone(),
+            value: "version:v1".into(),
+        }),
+        ..DeleteOptions::default()
+    };
+    let error = client
+        .delete("report", false, historical.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::PreconditionFailed);
+    let refused = client
+        .delete_many(&[key("batch"), key("unknown")], historical)
+        .await
+        .unwrap();
+    assert!(refused.succeeded.is_empty());
+    assert_eq!(
+        refused
+            .failed
+            .iter()
+            .map(|item| (item.index, item.error.kind))
+            .collect::<Vec<_>>(),
+        [
+            (0, ErrorKind::PreconditionFailed),
+            (1, ErrorKind::Unsupported)
+        ]
+    );
+    assert!(server.requests.lock().unwrap().is_empty());
+    client.commit_updates().await.unwrap();
+    for path in ["report", "batch", "unknown"] {
+        assert!(client.info(path, InfoOptions::default()).await.is_ok());
+    }
+
+    let matching = DeleteOptions {
+        version: Some(tracked),
+        ..DeleteOptions::default()
+    };
+    client
+        .delete("report", false, matching.clone())
+        .await
+        .unwrap();
+    let result = client.delete_many(&[key("batch")], matching).await.unwrap();
+    assert_eq!(result.succeeded, [0]);
+    assert!(result.failed.is_empty());
+    client.commit_updates().await.unwrap();
+    for path in ["report", "batch"] {
+        let entry = client.info(path, InfoOptions::default()).await;
+        assert_eq!(entry.unwrap_err().kind, ErrorKind::NotFound);
+    }
+    server.done().await;
+    let requests = server.requests.lock().unwrap();
+    let requests: Vec<_> = requests
+        .iter()
+        .map(|request| (request.method.as_str(), request.target.as_str()))
+        .collect();
+    assert_eq!(
+        requests,
+        [
+            ("HEAD", "/bucket/base/physical/report?versionId=v2"),
+            ("DELETE", "/bucket/base/physical/report?versionId=v2"),
+            ("DELETE", "/bucket/base/physical/batch?versionId=v2"),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn conditional_delete_uses_etag_and_version_and_rejects_conflicting_scope() {
     let server = Server::new(vec![Response {
         status: 204,
@@ -754,7 +855,7 @@ async fn mapped_conditional_delete_preserves_s3_missing_failures() {
         assert!(batch.succeeded.is_empty());
         assert_eq!(batch.failed[0].error.kind, expected);
         client.commit_updates().await.unwrap();
-        assert!(client.is_file("report").await.unwrap());
+        assert!(client.info("report", InfoOptions::default()).await.is_ok());
         server.done().await;
     }
 }

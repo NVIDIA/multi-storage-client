@@ -28,7 +28,7 @@ use globset::GlobBuilder;
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
-    ops::Bound::{Excluded, Included, Unbounded},
+    ops::Bound::{self, Excluded, Included, Unbounded},
     sync::Arc,
 };
 use tokio_util::{
@@ -143,8 +143,10 @@ pub struct ManifestMetadataProvider {
 
 impl ManifestMetadataProvider {
     /// Load a concrete JSON index, a directory containing the index, or the newest
-    /// snapshot below the directory's `.msc_manifests` tree. An explicit index pins
-    /// the snapshot. Part paths are relative to the index's parent directory.
+    /// snapshot below the directory's `.msc_manifests` tree. An explicit index
+    /// selects an index key. Publishers must keep the index and its parts
+    /// immutable for readers to see a consistent publication. The index stores
+    /// part paths relative to its parent directory.
     /// Part paths and file keys must be canonical to preserve object identity.
     ///
     /// # Errors
@@ -285,8 +287,17 @@ impl ManifestMetadataProvider {
         filter: Option<&AttributeFilter>,
     ) -> BTreeMap<&'a str, Option<DateTime<Utc>>> {
         let mut directories = BTreeMap::new();
-        for (key, record) in self.records.range::<str, _>((Included(prefix), Unbounded)) {
-            let Some(relative) = key.as_str().strip_prefix(prefix) else {
+        let scan_end = options
+            .end_at
+            .as_ref()
+            .map(|end| directory_scan_end(end.as_str()));
+        let start = listing_start(prefix, options);
+        for (key, record) in self.records.range::<str, _>((start, Unbounded)) {
+            let key = key.as_str();
+            if scan_end.as_deref().is_some_and(|end| key >= end) {
+                break;
+            }
+            let Some(relative) = key.strip_prefix(prefix) else {
                 break;
             };
             let metadata = &record.metadata;
@@ -296,10 +307,24 @@ impl ManifestMetadataProvider {
             let parents = relative
                 .match_indices('/')
                 .map(|(index, _)| prefix.len() + index);
-            let own_key = (metadata.kind == ObjectKind::Directory).then_some(key.as_str().len());
+            let own_key = (metadata.kind == ObjectKind::Directory).then_some(key.len());
             let limit = if options.recursive { usize::MAX } else { 1 };
             for end in parents.chain(own_key).take(limit) {
-                let key = &key.as_str()[..end];
+                let key = &key[..end];
+                if options
+                    .end_at
+                    .as_ref()
+                    .is_some_and(|end| key > end.as_str())
+                {
+                    break;
+                }
+                if options
+                    .start_after
+                    .as_ref()
+                    .is_some_and(|start| key <= start.as_str())
+                {
+                    continue;
+                }
                 let modified = directories.entry(key).or_insert(metadata.last_modified);
                 *modified = (*modified).max(metadata.last_modified);
             }
@@ -338,6 +363,24 @@ fn directory_prefix(key: &ObjectPath) -> String {
     }
 }
 
+fn listing_start<'a>(prefix: &'a str, options: &'a ListOptions) -> Bound<&'a str> {
+    match options.start_after.as_ref() {
+        Some(start) if start.as_str() >= prefix => Excluded(start.as_str()),
+        _ => Included(prefix),
+    }
+}
+
+fn directory_scan_end(end: &str) -> String {
+    // A directory sharing a prefix with the bound may have descendants after it.
+    // '0' is the exclusive lexical end of its '/' subtree.
+    let split = end
+        .char_indices()
+        .skip(1)
+        .find(|&(_, ch)| ch <= '/')
+        .map_or(end.len(), |(index, _)| index);
+    format!("{}0", &end[..split])
+}
+
 #[async_trait]
 impl MetadataProvider for ManifestMetadataProvider {
     async fn list_objects(&self, options: ListOptions) -> Result<MetadataStream> {
@@ -361,10 +404,7 @@ impl MetadataProvider for ManifestMetadataProvider {
                 BTreeMap::new()
             };
             let mut directories = directories.into_iter().peekable();
-            let start = match options.start_after.as_ref() {
-                Some(start) if start.as_str() >= prefix.as_str() => Excluded(start.as_str()),
-                _ => Included(prefix.as_str()),
-            };
+            let start = listing_start(&prefix, &options);
             for (key, record) in snapshot.records.range::<str, _>((start, Unbounded)) {
                 let Some(relative) = key.as_str().strip_prefix(&prefix) else { break };
                 if options.end_at.as_ref().is_some_and(|end| key > end) {
@@ -378,22 +418,18 @@ impl MetadataProvider for ManifestMetadataProvider {
                         directories.next_if(|(directory, _)| *directory <= key.as_str())
                     {
                         let directory = ObjectPath::new(directory)?;
-                        if options.contains(&directory) {
-                            yield snapshot.directory_metadata(
-                                directory, modified, filter.as_ref(), options.include_attributes
-                            );
-                        }
+                        yield snapshot.directory_metadata(
+                            directory, modified, filter.as_ref(), options.include_attributes
+                        );
                     }
                     yield record.listing_metadata(options.include_attributes);
                 }
             }
             for (directory, modified) in directories {
                 let directory = ObjectPath::new(directory)?;
-                if options.contains(&directory) {
-                    yield snapshot.directory_metadata(
-                        directory, modified, filter.as_ref(), options.include_attributes
-                    );
-                }
+                yield snapshot.directory_metadata(
+                    directory, modified, filter.as_ref(), options.include_attributes
+                );
             }
         }))
     }

@@ -41,7 +41,7 @@ pub use registry::{
 };
 pub use traits::StorageProvider;
 
-pub use metadata::{MetadataProvider, ResolvedPath, ResolvedPathState};
+pub use metadata::{MetadataProvider, ResolvedDeleteTarget, ResolvedPath, ResolvedPathState};
 pub(crate) use metadata::{resolve_metadata, resolve_symlink_metadata};
 pub(crate) use ranges::suffix_fallback;
 #[cfg(feature = "s3")]

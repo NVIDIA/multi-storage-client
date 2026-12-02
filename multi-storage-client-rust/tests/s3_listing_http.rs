@@ -210,6 +210,11 @@ async fn manifest_reads_python_index_and_relative_parts_from_s3() {
         3
     );
     let requests = server.requests.lock().unwrap();
+    let linked_part_get = requests
+        .iter()
+        .find(|request| request.method == "GET" && request.target.ends_with("/parts/second.jsonl"))
+        .unwrap();
+    assert_eq!(linked_part_get.headers["if-match"], "\"etag\"");
     let requests = requests
         .iter()
         .map(|request| (request.method.as_str(), request.target.as_str()))

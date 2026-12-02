@@ -17,7 +17,7 @@
 
 use multi_storage_client::{
     ErrorKind, ListOptions, MetadataProvider, MetadataStream, MscError, ObjectKind, ObjectMetadata,
-    ObjectPath, ResolvedPath, ResolvedPathState, Result,
+    ObjectPath, ResolvedDeleteTarget, ResolvedPath, ResolvedPathState, Result,
 };
 use std::{collections::BTreeMap, sync::Mutex};
 
@@ -122,7 +122,7 @@ impl MetadataProvider for WritableMetadata {
         })
     }
 
-    async fn resolve_delete_target(&self, path: &str) -> Result<Option<ResolvedPath>> {
+    async fn resolve_delete_target(&self, path: &str) -> Result<Option<ResolvedDeleteTarget>> {
         let state = self.state.lock().unwrap();
         let entry = state.committed.get(path).ok_or_else(missing)?;
         match entry.kind {
@@ -144,7 +144,10 @@ impl MetadataProvider for WritableMetadata {
             .any(|(key, candidate)| {
                 key != path && candidate.kind == ObjectKind::File && candidate.key == entry.key
             });
-        Ok((!shared).then(|| resolved(entry)))
+        Ok((!shared).then(|| ResolvedDeleteTarget {
+            path: resolved(entry),
+            source_version: entry.source_version.clone(),
+        }))
     }
 
     async fn generate_physical_path(

@@ -77,6 +77,45 @@ async fn keys(provider: &dyn MetadataProvider, options: ListOptions) -> Vec<Obje
 }
 
 #[tokio::test]
+async fn bounded_manifest_directories_include_timestamps_from_later_descendants() {
+    let root = tempfile::tempdir().unwrap();
+    snapshot(
+        root.path(),
+        "snapshot",
+        r#"{"version":"1","parts":[{"path":"parts/files.jsonl"}]}"#,
+        concat!(
+            r#"{"key":"a/early","size_bytes":1,"last_modified":"2026-10-01T00:00:00Z"}"#,
+            "\n",
+            r#"{"key":"a/nested/newer","size_bytes":1,"last_modified":"2026-10-03T00:00:00Z"}"#,
+            "\n",
+            r#"{"key":"z/later","size_bytes":1,"last_modified":"2026-10-05T00:00:00Z"}"#,
+        ),
+    );
+    let manifest = ManifestMetadataProvider::load(&client(root.path()).await, "snapshot")
+        .await
+        .unwrap();
+    for end in ["a", "a-"] {
+        let entries: Vec<_> = manifest
+            .list_objects(ListOptions {
+                end_at: Some(key(end)),
+                include_directories: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].key, key("a"));
+        assert_eq!(
+            entries[0].last_modified,
+            Some("2026-10-03T00:00:00Z".parse().unwrap())
+        );
+    }
+}
+
+#[tokio::test]
 async fn manifest_listing_filters_by_attributes_even_when_not_returning_them() {
     let root = tempfile::tempdir().unwrap();
     snapshot(
@@ -377,6 +416,7 @@ async fn python_manifest_discovery_listing_glob_and_logical_storage_reads() {
         ErrorKind::NotFound
     );
     assert!(!logical.is_file("docs").await.unwrap());
+    assert!(logical.is_file("docs/é.txt").await.unwrap());
     assert!(logical.is_file("docs/link").await.unwrap());
     assert!(!logical.is_empty("docs").await.unwrap());
     assert!(logical.is_empty("doc").await.unwrap());
@@ -848,6 +888,7 @@ async fn mapped_delete_identifies_storage_completion_on_staging_failure() {
         assert_eq!(physical.exists(), kind == ObjectKind::Symlink);
         assert!(mapped.info("logical", InfoOptions::default()).await.is_ok());
         if kind == ObjectKind::File {
+            assert!(!mapped.is_file("logical").await.unwrap());
             assert_eq!(error.key.as_deref(), Some("logical"));
             assert!(error.message.contains("metadata staging target missing"));
             assert!(!error.retryable);

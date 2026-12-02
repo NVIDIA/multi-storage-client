@@ -53,20 +53,21 @@ impl StorageClient {
     }
 
     /// Test whether a path resolves to a regular object. Missing objects return false.
+    /// With logical metadata, verify the mapped object in physical storage.
     ///
     /// # Errors
     /// Returns path, symlink-resolution, or provider errors other than missing objects.
     pub async fn is_file(&self, path: impl AsRef<str>) -> Result<bool> {
         if self.metadata_provider.is_some() {
             return match self.info(path.as_ref(), InfoOptions::default()).await {
-                Ok(entry) if entry.kind == ObjectKind::Symlink => {
-                    match self.read_path(entry.key.as_str()).await {
+                Ok(entry) if matches!(entry.kind, ObjectKind::File | ObjectKind::Symlink) => {
+                    match self.read_path(path.as_ref()).await {
                         Ok(physical) => self.provider.is_file(&physical).await,
                         Err(error) if error.kind == ErrorKind::NotFound => Ok(false),
                         Err(error) => Err(error),
                     }
                 }
-                Ok(entry) => Ok(entry.kind == ObjectKind::File),
+                Ok(_) => Ok(false),
                 Err(error) if error.kind == ErrorKind::NotFound => Ok(false),
                 Err(error) => Err(error),
             };
@@ -259,6 +260,7 @@ impl StorageClient {
     /// Recursive deletion is outside the foundation subset.
     /// A mapped hard delete removes the physical object before staging the
     /// logical removal, which becomes visible on [`Self::commit_updates`].
+    /// A requested storage version must match the committed delete target.
     ///
     /// # Errors
     /// Returns invalid keys, missing objects, unsupported recursion/conditions, or provider errors.
@@ -286,6 +288,7 @@ impl StorageClient {
     /// Delete in bounded batches while preserving original input indices.
     /// An unconditional delete of an absent key succeeds. A key present only in
     /// pending metadata fails with `PreconditionFailed`.
+    /// A requested storage version must match each committed delete target.
     ///
     /// # Errors
     /// Item errors and invalid provider outcomes appear in the batch result.
