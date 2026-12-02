@@ -779,6 +779,83 @@ async fn mapped_destinations_reject_conditions_before_publishing() {
 }
 
 #[tokio::test]
+async fn mapped_deletes_reject_pending_writes_and_keep_missing_batch_items_idempotent() {
+    let root = tempfile::tempdir().unwrap();
+    let mapped = builder(root.path())
+        .with_metadata_provider(Arc::new(WritableMetadata::default()))
+        .build()
+        .await
+        .unwrap();
+    mapped
+        .write(
+            "pending",
+            bytes::Bytes::from_static(b"data"),
+            WriteOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    let single = mapped
+        .delete("pending", false, DeleteOptions::default())
+        .await
+        .unwrap_err();
+    assert_eq!(single.kind, ErrorKind::PreconditionFailed);
+    let batch = mapped
+        .delete_many(&[key("pending"), key("absent")], DeleteOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(batch.succeeded, [1]);
+    assert_eq!(batch.failed.len(), 1);
+    assert_eq!(batch.failed[0].index, 0);
+    assert_eq!(batch.failed[0].error.kind, single.kind);
+
+    mapped.commit_updates().await.unwrap();
+    mapped
+        .delete("pending", false, DeleteOptions::default())
+        .await
+        .unwrap();
+    mapped.commit_updates().await.unwrap();
+    assert!(!mapped.is_file("pending").await.unwrap());
+    assert!(!root.path().join("physical/pending").exists());
+}
+
+#[tokio::test]
+async fn mapped_delete_identifies_storage_completion_on_staging_failure() {
+    for (kind, expected_error) in [
+        (ObjectKind::File, ErrorKind::AmbiguousOutcome),
+        (ObjectKind::Symlink, ErrorKind::NotFound),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let physical = root.path().join("physical");
+        std::fs::write(&physical, b"data").unwrap();
+        let mut entry = ObjectMetadata::file(key("physical"), 4);
+        entry.kind = kind;
+        if kind == ObjectKind::Symlink {
+            entry.symlink_target = Some("target".into());
+        }
+        let catalog = WritableMetadata::with_entries([("logical", entry)], Some("logical"));
+        let mapped = builder(root.path())
+            .with_metadata_provider(Arc::new(catalog))
+            .build()
+            .await
+            .unwrap();
+        let error = mapped
+            .delete("logical", false, DeleteOptions::default())
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.kind, expected_error);
+        assert_eq!(physical.exists(), kind == ObjectKind::Symlink);
+        assert!(mapped.info("logical", InfoOptions::default()).await.is_ok());
+        if kind == ObjectKind::File {
+            assert_eq!(error.key.as_deref(), Some("logical"));
+            assert!(error.message.contains("metadata staging target missing"));
+            assert!(!error.retryable);
+        }
+    }
+}
+
+#[tokio::test]
 async fn mapped_delete_retains_shared_bytes_and_preserves_missing_match_errors() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("shared"), b"data").unwrap();

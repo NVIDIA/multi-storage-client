@@ -30,6 +30,11 @@ use tokio::sync::MutexGuard;
 
 const METADATA_DELETE_CONCURRENCY: usize = 32;
 
+enum DeleteProgress {
+    MetadataOnly,
+    StorageComplete,
+}
+
 impl StorageClient {
     pub(super) async fn read_path<'a>(&self, path: &'a str) -> Result<Cow<'a, str>> {
         let Some(metadata) = self.metadata_provider.as_deref() else {
@@ -201,19 +206,23 @@ impl StorageClient {
         path: &str,
         options: DeleteOptions,
     ) -> Result<()> {
-        if let Some(physical) = self.mapped_delete_path(metadata, path, &options).await? {
-            let missing_ok = options.is_unconditional();
-            match self
-                .provider
-                .delete_object(physical.as_str(), options)
-                .await
-            {
-                Ok(()) => (),
-                Err(error) if missing_ok && error.kind == ErrorKind::NotFound => (),
-                Err(error) => return Err(error),
-            }
-        }
-        metadata.remove_file(path).await
+        let progress =
+            if let Some(physical) = self.mapped_delete_path(metadata, path, &options).await? {
+                let missing_ok = options.is_unconditional();
+                match self
+                    .provider
+                    .delete_object(physical.as_str(), options)
+                    .await
+                {
+                    Ok(()) => (),
+                    Err(error) if missing_ok && error.kind == ErrorKind::NotFound => (),
+                    Err(error) => return Err(error),
+                }
+                DeleteProgress::StorageComplete
+            } else {
+                DeleteProgress::MetadataOnly
+            };
+        stage_mapped_delete(metadata, path, progress).await
     }
 
     async fn mapped_delete_path(
@@ -222,7 +231,21 @@ impl StorageClient {
         path: &str,
         options: &DeleteOptions,
     ) -> Result<Option<ObjectPath>> {
-        let target = metadata.resolve_delete_target(path).await?;
+        let target = match metadata.resolve_delete_target(path).await {
+            Err(missing) if missing.kind == ErrorKind::NotFound => {
+                let error = match metadata.get_object_metadata(path, true).await {
+                    Ok(_) => MscError::new(
+                        ErrorKind::PreconditionFailed,
+                        "logical object has no committed delete target. Commit pending updates before deleting",
+                    )
+                    .context("delete", "metadata", path),
+                    Err(error) if error.kind == ErrorKind::NotFound => missing,
+                    Err(error) => error,
+                };
+                return Err(error);
+            }
+            result => result?,
+        };
         if target.is_none() && !options.is_unconditional() {
             return Err(MscError::unsupported("conditional metadata-only deletion"));
         }
@@ -256,7 +279,7 @@ impl StorageClient {
             while let Some((index, plan)) = plans.next().await {
                 match plan {
                     Ok(Some(key)) => physical.entry(key).or_default().push(index),
-                    Ok(None) => stage.push(index),
+                    Ok(None) => stage.push((index, DeleteProgress::MetadataOnly)),
                     Err(error)
                         if options.is_unconditional() && error.kind == ErrorKind::NotFound =>
                     {
@@ -273,7 +296,11 @@ impl StorageClient {
             let (keys, logical_indices): (Vec<_>, Vec<_>) = physical.into_iter().unzip();
             let deleted = self.provider.delete_objects(&keys, options).await?;
             for index in deleted.succeeded {
-                stage.extend_from_slice(&logical_indices[index]);
+                stage.extend(
+                    logical_indices[index]
+                        .iter()
+                        .map(|&index| (index, DeleteProgress::StorageComplete)),
+                );
             }
             for failure in deleted.failed {
                 for &index in &logical_indices[failure.index] {
@@ -285,7 +312,10 @@ impl StorageClient {
         }
 
         let mut staging = stream::iter(stage)
-            .map(|index| async move { (index, metadata.remove_file(paths[index].as_str()).await) })
+            .map(|(index, progress)| async move {
+                let outcome = stage_mapped_delete(metadata, paths[index].as_str(), progress).await;
+                (index, outcome)
+            })
             .buffer_unordered(METADATA_DELETE_CONCURRENCY);
         while let Some((index, outcome)) = staging.next().await {
             match outcome {
@@ -299,6 +329,24 @@ impl StorageClient {
         result.failed.sort_by_key(|failure| failure.index);
         Ok(result)
     }
+}
+
+async fn stage_mapped_delete(
+    metadata: &dyn MetadataProvider,
+    path: &str,
+    progress: DeleteProgress,
+) -> Result<()> {
+    metadata.remove_file(path).await.map_err(|mut error| {
+        if matches!(progress, DeleteProgress::StorageComplete) {
+            error.message = format!(
+                "physical delete completed before logical removal could be confirmed ({error})"
+            );
+            error.kind = ErrorKind::AmbiguousOutcome;
+            error.retryable = false;
+            error = error.context("delete", "metadata", path);
+        }
+        error
+    })
 }
 
 fn mapped_delete_failure(paths: &[ObjectPath], index: usize, error: MscError) -> BatchFailure {

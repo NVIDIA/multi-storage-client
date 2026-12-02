@@ -262,6 +262,8 @@ impl StorageClient {
     ///
     /// # Errors
     /// Returns invalid keys, missing objects, unsupported recursion/conditions, or provider errors.
+    /// A key present only in pending metadata returns `PreconditionFailed`.
+    /// Returns `AmbiguousOutcome` if metadata staging fails after the physical delete completes.
     pub async fn delete(
         &self,
         path: impl AsRef<str>,
@@ -282,9 +284,13 @@ impl StorageClient {
     }
 
     /// Delete in bounded batches while preserving original input indices.
+    /// An unconditional delete of an absent key succeeds. A key present only in
+    /// pending metadata fails with `PreconditionFailed`.
     ///
     /// # Errors
     /// Item errors and invalid provider outcomes appear in the batch result.
+    /// Items whose metadata staging fails after their physical delete completes
+    /// are reported as `AmbiguousOutcome`.
     pub async fn delete_many(
         &self,
         paths: &[ObjectPath],

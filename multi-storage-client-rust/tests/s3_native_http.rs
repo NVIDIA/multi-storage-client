@@ -663,9 +663,17 @@ async fn mapped_batch_delete_batches_physical_keys_and_reports_staging_failures(
         failures,
         [
             (1, "deny", ErrorKind::PermissionDenied),
-            (2, "bad_stage", ErrorKind::NotFound)
+            (2, "bad_stage", ErrorKind::AmbiguousOutcome)
         ]
     );
+    let staging_error = &result.failed[1].error;
+    assert_eq!(staging_error.key.as_deref(), Some("bad_stage"));
+    assert!(
+        staging_error
+            .message
+            .contains("metadata staging target missing")
+    );
+    assert!(!staging_error.retryable);
 
     client.commit_updates().await.unwrap();
     for path in ["alias", "good", "link"] {
