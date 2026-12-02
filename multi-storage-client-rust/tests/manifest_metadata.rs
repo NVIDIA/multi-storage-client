@@ -77,6 +77,55 @@ async fn keys(provider: &dyn MetadataProvider, options: ListOptions) -> Vec<Obje
 }
 
 #[tokio::test]
+async fn manifest_listing_filters_by_attributes_even_when_not_returning_them() {
+    let root = tempfile::tempdir().unwrap();
+    snapshot(
+        root.path(),
+        "snapshot",
+        r#"{"version":"1","parts":[{"path":"parts/files.jsonl"}]}"#,
+        concat!(
+            r#"{"key":"dir/","type":"directory","size_bytes":0,"last_modified":"2026-10-01T00:00:00Z","metadata":{"group":"blue"}}"#,
+            "\n",
+            r#"{"key":"dir/file","size_bytes":5,"last_modified":"2026-10-01T00:00:00Z","metadata":{"group":"blue"}}"#,
+            "\n",
+            r#"{"key":"ignored","size_bytes":5,"last_modified":"2026-10-01T00:00:00Z","metadata":{"group":"red"}}"#,
+        ),
+    );
+    let manifest = ManifestMetadataProvider::load(&client(root.path()).await, "snapshot")
+        .await
+        .unwrap();
+    for (prefix, expected) in [
+        ("dir/file", &["dir/file"][..]),
+        ("", &["dir", "dir/file"][..]),
+    ] {
+        for include_attributes in [false, true] {
+            let entries: Vec<_> = manifest
+                .list_objects(ListOptions {
+                    prefix: key(prefix),
+                    include_directories: true,
+                    include_attributes,
+                    attribute_filter_expression: Some(r#"group="blue""#.into()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+                .try_collect()
+                .await
+                .unwrap();
+            let names: Vec<_> = entries.iter().map(|entry| entry.key.as_str()).collect();
+            assert_eq!(names, expected);
+            for entry in entries {
+                if include_attributes {
+                    assert_eq!(entry.attributes["group"], "blue");
+                } else {
+                    assert!(entry.attributes.is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn empty_manifest_exposes_both_root_spellings() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join(INDEX), r#"{"version":"1","parts":[]}"#).unwrap();
@@ -302,13 +351,17 @@ async fn python_manifest_discovery_listing_glob_and_logical_storage_reads() {
     assert_eq!(metadata.etag.as_deref(), Some("abc"));
     assert_eq!(metadata.provider_fields["content_type"], "text/plain");
     assert_eq!(metadata.provider_fields["storage_class"], "STANDARD");
-    assert_eq!(
-        logical
-            .read("docs/link", ReadOptions::default())
+    for path in ["docs/é.txt", "docs/link"] {
+        assert_eq!(
+            logical.read(path, ReadOptions::default()).await.unwrap(),
+            "value"
+        );
+        let error = logical
+            .read(format!("{path}/"), ReadOptions::default())
             .await
-            .unwrap(),
-        "value"
-    );
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::NotFound);
+    }
     let download = data_dir.path().join("downloaded");
     logical
         .download_file("docs/é.txt", &download, ReadOptions::default())
@@ -616,19 +669,27 @@ async fn mapped_writes_protect_pending_objects_and_dangling_symlinks() {
         .await
         .unwrap();
     let clone = mapped.clone();
-    let bytes = bytes::Bytes::from_static(b"first");
     let (first, second) = tokio::join!(
-        mapped.write("new/key", bytes.clone(), WriteOptions::default()),
-        clone.write("new//key", bytes, WriteOptions::default()),
+        mapped.write(
+            "new/key",
+            bytes::Bytes::from_static(b"first"),
+            WriteOptions::default()
+        ),
+        clone.write(
+            "new//key",
+            bytes::Bytes::from_static(b"second"),
+            WriteOptions::default()
+        ),
     );
-    assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
-    assert_eq!(
-        first.err().or_else(|| second.err()).unwrap().kind,
-        ErrorKind::AlreadyExists
-    );
+    let (expected, error) = match (first, second) {
+        (Ok(()), Err(error)) => (b"first".as_slice(), error),
+        (Err(error), Ok(())) => (b"second".as_slice(), error),
+        outcomes => panic!("expected exactly one successful write, got {outcomes:?}"),
+    };
+    assert_eq!(error.kind, ErrorKind::AlreadyExists);
     assert_eq!(
         std::fs::read(root.path().join("physical/new/key")).unwrap(),
-        b"first"
+        expected
     );
 
     mapped.make_symlink("dangling", "missing").await.unwrap();
@@ -788,10 +849,18 @@ async fn mapped_upload_and_copy_keep_user_attributes_in_logical_metadata() {
         )
         .await
         .unwrap();
+    mapped
+        .make_symlink("links/source", "uploaded")
+        .await
+        .unwrap();
     mapped.commit_updates().await.unwrap();
 
     mapped
         .copy("uploaded", "inherited", CopyOptions::default())
+        .await
+        .unwrap();
+    mapped
+        .copy("links/source", "linked-copy", CopyOptions::default())
         .await
         .unwrap();
     let replacement = BTreeMap::from([("reviewed".into(), serde_json::json!(true))]);
@@ -814,6 +883,7 @@ async fn mapped_upload_and_copy_keep_user_attributes_in_logical_metadata() {
     for (path, expected) in [
         ("uploaded", &original),
         ("inherited", &original),
+        ("linked-copy", &original),
         ("replaced", &replacement),
     ] {
         let logical = mapped.info(path, InfoOptions::default()).await.unwrap();
@@ -824,6 +894,68 @@ async fn mapped_upload_and_copy_keep_user_attributes_in_logical_metadata() {
             .unwrap();
         assert!(stored.attributes.is_empty());
     }
+    assert_eq!(
+        mapped
+            .read("linked-copy", ReadOptions::default())
+            .await
+            .unwrap(),
+        "data"
+    );
+}
+
+#[tokio::test]
+async fn inherited_copy_rejects_attributes_without_a_source_version() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("physical")).unwrap();
+    let source = root.path().join("physical/source");
+    std::fs::write(&source, b"old").unwrap();
+    let mut entry = ObjectMetadata::file(key("physical/source"), 3);
+    entry.attributes.insert("revision".into(), "old".into());
+    let catalog = WritableMetadata::with_entries([("source", entry)], None);
+    let mapped = builder(root.path())
+        .with_metadata_provider(Arc::new(catalog))
+        .build()
+        .await
+        .unwrap();
+    std::fs::write(&source, b"new").unwrap();
+
+    assert_eq!(
+        mapped
+            .copy("source", "destination", CopyOptions::default())
+            .await
+            .unwrap_err()
+            .kind,
+        ErrorKind::Unsupported
+    );
+    assert!(!root.path().join("physical/destination").exists());
+
+    mapped
+        .copy(
+            "source",
+            "destination",
+            CopyOptions {
+                destination: WriteOptions {
+                    attributes: BTreeMap::from([("revision".into(), "new".into())]),
+                    ..WriteOptions::default()
+                },
+                ..CopyOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    mapped.commit_updates().await.unwrap();
+    assert_eq!(
+        mapped
+            .read("destination", ReadOptions::default())
+            .await
+            .unwrap(),
+        "new"
+    );
+    let entry = mapped
+        .info("destination", InfoOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(entry.attributes["revision"], "new");
 }
 
 #[tokio::test]

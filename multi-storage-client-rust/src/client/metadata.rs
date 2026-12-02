@@ -151,18 +151,24 @@ impl StorageClient {
         options: &mut CopyOptions,
         attributes: &mut BTreeMap<String, Value>,
     ) -> Result<ObjectPath> {
-        let resolved = metadata.realpath(path).await?;
-        if !attributes.is_empty() || resolved.state != ResolvedPathState::Exists {
-            return self.existing_physical_path(resolved);
+        let physical = self.existing_physical_path(metadata.realpath(path).await?)?;
+        if !attributes.is_empty() {
+            return Ok(physical);
         }
-        let entry = metadata.get_object_metadata(path, false).await?;
-        if metadata.realpath(path).await? != resolved {
+        let (target, entry) = crate::provider::resolve_symlink_metadata(path, |key| async move {
+            metadata.get_object_metadata(&key, false).await
+        })
+        .await?;
+        let resolved_target = metadata.realpath(target.as_str()).await?;
+        if resolved_target.state != ResolvedPathState::Exists
+            || self.physical_path(resolved_target)? != physical
+        {
             return Err(MscError::new(
                 ErrorKind::PreconditionFailed,
                 "logical copy source changed during metadata lookup",
             ));
         }
-        if entry.kind == ObjectKind::Directory {
+        if entry.kind != ObjectKind::File {
             return Err(MscError::unsupported(
                 "logical copy source must be a regular file",
             ));
@@ -180,9 +186,13 @@ impl StorageClient {
                 ));
             }
             options.source_conditions.version = Some(version);
+        } else if !entry.attributes.is_empty() {
+            return Err(MscError::unsupported(
+                "inheriting logical attributes without a source version",
+            ));
         }
         *attributes = entry.attributes;
-        self.existing_physical_path(resolved)
+        Ok(physical)
     }
 
     pub(super) async fn delete_mapped(

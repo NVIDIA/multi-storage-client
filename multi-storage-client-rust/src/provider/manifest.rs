@@ -72,6 +72,27 @@ struct Record {
     physical_path: Option<ObjectPath>,
 }
 
+impl Record {
+    fn listing_metadata(&self, include_attributes: bool) -> ObjectMetadata {
+        let metadata = &self.metadata;
+        ObjectMetadata {
+            key: metadata.key.clone(),
+            kind: metadata.kind,
+            content_length: metadata.content_length,
+            last_modified: metadata.last_modified,
+            etag: metadata.etag.clone(),
+            source_version: metadata.source_version.clone(),
+            symlink_target: metadata.symlink_target.clone(),
+            attributes: if include_attributes {
+                metadata.attributes.clone()
+            } else {
+                BTreeMap::new()
+            },
+            provider_fields: metadata.provider_fields.clone(),
+        }
+    }
+}
+
 impl Row {
     fn into_record(self) -> Result<Record> {
         let kind = if self.symlink_target.is_some() {
@@ -114,6 +135,7 @@ impl Row {
 ///
 /// Metadata queries and listings use the in-memory index. The manifest and the
 /// mapped data can live in different storage profiles.
+/// Load snapshots from publishers you trust to select keys in the data profile.
 #[derive(Clone)]
 pub struct ManifestMetadataProvider {
     records: Arc<BTreeMap<ObjectPath, Record>>,
@@ -181,6 +203,7 @@ async fn discover(storage: &dyn StorageProvider, path: ObjectPath) -> Result<Obj
     let mut listing = storage
         .list_objects(ListOptions {
             prefix: snapshots,
+            skip_unsupported_keys: true,
             ..ListOptions::default()
         })
         .await?;
@@ -289,12 +312,13 @@ impl ManifestMetadataProvider {
         key: ObjectPath,
         modified: Option<chrono::DateTime<chrono::Utc>>,
         filter: Option<&AttributeFilter>,
+        include_attributes: bool,
     ) -> ObjectMetadata {
         if let Some(record) = self.records.get(&key)
             && record.metadata.kind == ObjectKind::Directory
             && matches(&record.metadata, filter)
         {
-            return record.metadata.clone();
+            return record.listing_metadata(include_attributes);
         }
         let mut directory = ObjectMetadata::directory(key);
         directory.last_modified = modified;
@@ -325,7 +349,7 @@ impl MetadataProvider for ManifestMetadataProvider {
                 && record.metadata.kind != ObjectKind::Directory
             {
                 if options.contains(&options.prefix) && matches(&record.metadata, filter.as_ref()) {
-                    yield record.metadata.clone();
+                    yield record.listing_metadata(options.include_attributes);
                 }
                 return;
             }
@@ -355,16 +379,20 @@ impl MetadataProvider for ManifestMetadataProvider {
                     {
                         let directory = ObjectPath::new(directory)?;
                         if options.contains(&directory) {
-                            yield snapshot.directory_metadata(directory, modified, filter.as_ref());
+                            yield snapshot.directory_metadata(
+                                directory, modified, filter.as_ref(), options.include_attributes
+                            );
                         }
                     }
-                    yield record.metadata.clone();
+                    yield record.listing_metadata(options.include_attributes);
                 }
             }
             for (directory, modified) in directories {
                 let directory = ObjectPath::new(directory)?;
                 if options.contains(&directory) {
-                    yield snapshot.directory_metadata(directory, modified, filter.as_ref());
+                    yield snapshot.directory_metadata(
+                        directory, modified, filter.as_ref(), options.include_attributes
+                    );
                 }
             }
         }))
@@ -426,6 +454,13 @@ impl MetadataProvider for ManifestMetadataProvider {
 
     async fn realpath(&self, logical_path: &str) -> Result<ResolvedPath> {
         let mut key = ObjectPath::new(logical_path)?;
+        if logical_path.ends_with('/') {
+            return Ok(ResolvedPath {
+                physical_path: key,
+                state: ResolvedPathState::Untracked,
+                profile: None,
+            });
+        }
         let mut visited = Vec::new();
         for hop in 0..=MAX_SYMLINK_HOPS {
             let Some(record) = self

@@ -24,11 +24,12 @@ use futures::StreamExt;
 
 impl<B: crate::StorageBackend + ?Sized + 'static> BaseStorageProvider<B> {
     pub(crate) async fn open_manifest_part(&self, path: &ObjectPath) -> Result<ByteStream> {
-        self.retry(true, || async {
-            self.state
-                .provider
-                .get_object(path, &GetConditions::default())
-                .await
+        let requested = GetConditions::default();
+        let metadata = self.read_metadata(path, &requested).await?;
+        require_file(&metadata)?;
+        let conditions = stable_conditions(&metadata, &requested);
+        self.retry(true, || {
+            self.state.provider.get_object(&metadata.key, &conditions)
         })
         .await
     }

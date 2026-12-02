@@ -159,8 +159,7 @@ impl Drop for Server {
 
 #[tokio::test]
 async fn manifest_reads_python_index_and_relative_parts_from_s3() {
-    let index =
-        br#"{"version":"1","parts":[{"path":"parts/first.jsonl"},{"path":"parts/second.jsonl"}]}"#;
+    let index = br#"{"version":"1","parts":[{"path":"parts/first.jsonl"},{"path":"parts/link.jsonl"},{"path":"parts/empty.jsonl"}]}"#;
     let first = br#"{"key":"logical/file","size_bytes":42,"last_modified":"2026-10-01T00:00:00Z","physical_path":"physical/file"}"#;
     let second =
         br#"{"key":"logical/second","size_bytes":3,"last_modified":"2026-10-01T00:00:00Z"}"#;
@@ -170,8 +169,22 @@ async fn manifest_reads_python_index_and_relative_parts_from_s3() {
             ..Reply::bytes(200, b"", None)
         },
         Reply::bytes(200, index, None),
+        Reply {
+            length: first.len(),
+            ..Reply::bytes(200, b"", None)
+        },
         Reply::bytes(200, first, None),
+        Reply {
+            headers: "x-amz-meta-msc-symlink-target: second.jsonl\r\n".into(),
+            ..Reply::bytes(200, b"", None)
+        },
+        Reply {
+            length: second.len(),
+            ..Reply::bytes(200, b"", None)
+        },
         Reply::bytes(200, second, None),
+        Reply::bytes(200, b"", None),
+        Reply::bytes(200, b"", None),
     ])
     .await;
 
@@ -206,8 +219,13 @@ async fn manifest_reads_python_index_and_relative_parts_from_s3() {
         [
             ("HEAD", "/bucket/base/snapshots/msc_manifest_index.json"),
             ("GET", "/bucket/base/snapshots/msc_manifest_index.json"),
+            ("HEAD", "/bucket/base/snapshots/parts/first.jsonl"),
             ("GET", "/bucket/base/snapshots/parts/first.jsonl"),
+            ("HEAD", "/bucket/base/snapshots/parts/link.jsonl"),
+            ("HEAD", "/bucket/base/snapshots/parts/second.jsonl"),
             ("GET", "/bucket/base/snapshots/parts/second.jsonl"),
+            ("HEAD", "/bucket/base/snapshots/parts/empty.jsonl"),
+            ("GET", "/bucket/base/snapshots/parts/empty.jsonl"),
         ]
     );
 }
@@ -231,8 +249,9 @@ async fn manifest_discovers_latest_complete_snapshot_from_s3() {
     let latest = format!("{root}/2026-10-02T00:00:00Z/msc_manifest_index.json");
     let incomplete = format!("{root}/2026-10-03T00:00:00Z/parts/files.jsonl");
     let contents = [old, latest.clone(), incomplete].map(|key| object(&format!("base/{key}")));
+    let sibling = object(&format!("base/{root}-backup//unrelated"));
     let first_page = page(&format!(
-        "<IsTruncated>true</IsTruncated><NextContinuationToken>next-page</NextContinuationToken>{}",
+        "<IsTruncated>true</IsTruncated><NextContinuationToken>next-page</NextContinuationToken>{sibling}{}",
         contents[0]
     ));
     let server = Server::start_responses(vec![

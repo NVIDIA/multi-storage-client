@@ -186,8 +186,10 @@ impl StorageClient {
     /// Copy an object using the provider or a bounded streaming fallback.
     /// Empty destination attributes inherit the source attributes; nonempty
     /// attributes replace them. An omitted content type inherits the source type.
-    /// With a metadata provider, attribute inheritance and replacement apply to
-    /// the logical entries. The physical copy retains the source storage attributes.
+    /// With a metadata provider, inherit attributes from the resolved logical file.
+    /// Inheriting nonempty logical attributes requires that file's storage version.
+    /// With explicit destination attributes, use `source_conditions` to select a version.
+    /// The physical copy retains the source storage attributes.
     ///
     /// # Errors
     /// Returns path, unsupported-operation, condition, copy, or metadata errors.
@@ -255,6 +257,8 @@ impl StorageClient {
 
     /// Delete one exact key, failing if the requested object does not exist.
     /// Recursive deletion is outside the foundation subset.
+    /// A mapped hard delete removes the physical object before staging the
+    /// logical removal, which becomes visible on [`Self::commit_updates`].
     ///
     /// # Errors
     /// Returns invalid keys, missing objects, unsupported recursion/conditions, or provider errors.

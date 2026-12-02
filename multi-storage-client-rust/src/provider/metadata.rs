@@ -169,6 +169,20 @@ pub(crate) async fn resolve_metadata<P: StorageProvider + ?Sized>(
     path: &str,
     options: InfoOptions,
 ) -> Result<ObjectMetadata> {
+    let (_, metadata) = resolve_symlink_metadata(path, |key| async move {
+        provider.get_object_metadata(&key, options).await
+    })
+    .await?;
+    Ok(metadata)
+}
+
+pub(crate) async fn resolve_symlink_metadata<Fut>(
+    path: &str,
+    lookup: impl Fn(String) -> Fut,
+) -> Result<(ObjectPath, ObjectMetadata)>
+where
+    Fut: Future<Output = Result<ObjectMetadata>>,
+{
     let mut key = ObjectPath::new(path)?;
     let mut visited = std::collections::BTreeSet::new();
     let mut path = path.to_owned();
@@ -179,9 +193,9 @@ pub(crate) async fn resolve_metadata<P: StorageProvider + ?Sized>(
                 "symlink cycle detected",
             ));
         }
-        let metadata = provider.get_object_metadata(&path, options).await?;
+        let metadata = lookup(path).await?;
         if metadata.kind != ObjectKind::Symlink {
-            return Ok(metadata);
+            return Ok((key, metadata));
         }
         if hop == MAX_SYMLINK_HOPS {
             return Err(MscError::new(
