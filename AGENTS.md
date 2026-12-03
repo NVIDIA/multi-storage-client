@@ -4,6 +4,9 @@ This file describes the project for any coding agent. Sub-projects (`multi-stora
 
 **Before starting any task, read `agent-learnings.md`** — it contains accumulated mistakes and corrections from past sessions. Follow every entry.
 
+For work under `multi-storage-client-rust/` or `multi-storage-client/rust/`,
+read the `AGENTS.md` in that directory before editing or reviewing Rust code.
+
 ## Repository Structure
 
 ```text

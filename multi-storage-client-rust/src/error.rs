@@ -29,9 +29,10 @@ pub enum ErrorKind {
     Unauthenticated,
     /// A create-only destination already exists.
     AlreadyExists,
-    /// The object does not satisfy the requested generation or entity tag.
+    /// An operation precondition failed, such as a generation or entity tag check.
     PreconditionFailed,
-    /// A mutation may have succeeded before a response was lost.
+    /// A mutation may have succeeded before a response was lost, or a physical
+    /// mutation completed before its logical metadata change could be confirmed.
     AmbiguousOutcome,
     /// A conditional read found an unchanged entity tag.
     NotModified,

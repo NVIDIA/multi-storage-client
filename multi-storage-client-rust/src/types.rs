@@ -192,6 +192,8 @@ impl ObjectMetadata {
 pub struct ListOptions {
     /// Normalized key prefix; an empty key selects the profile root.
     pub prefix: ObjectPath,
+    /// List descendants under the prefix, excluding an exact file or sibling prefix.
+    pub prefix_is_directory: bool,
     /// Visit all descendants when true; otherwise use a delimited listing.
     pub recursive: bool,
     /// Exclusive lexical lower key boundary.
@@ -216,6 +218,7 @@ impl Default for ListOptions {
     fn default() -> Self {
         Self {
             prefix: ObjectPath::default(),
+            prefix_is_directory: false,
             recursive: true,
             start_after: None,
             end_at: None,
@@ -228,6 +231,22 @@ impl Default for ListOptions {
 }
 
 impl ListOptions {
+    /// Select a path using the default listing options.
+    ///
+    /// A trailing slash selects descendants, even when the same key also names
+    /// a file. Both an empty path and `"/"` select the profile root.
+    ///
+    /// # Errors
+    /// Returns `InvalidPath` for invalid object keys.
+    pub fn for_path(path: impl AsRef<str>) -> Result<Self> {
+        let path = path.as_ref();
+        Ok(Self {
+            prefix: ObjectPath::new(if path == "/" { "" } else { path })?,
+            prefix_is_directory: path.ends_with('/'),
+            ..Self::default()
+        })
+    }
+
     /// Validate the exclusive lower and inclusive upper boundaries.
     ///
     /// # Errors
@@ -295,6 +314,12 @@ pub struct DeleteOptions {
     pub version: Option<SourceVersion>,
 }
 
+impl DeleteOptions {
+    pub(crate) fn is_unconditional(&self) -> bool {
+        self.if_match.is_none() && self.if_none_match.is_none() && self.version.is_none()
+    }
+}
+
 /// Source read conditions and destination write settings for a copy.
 #[derive(Clone, Debug, Default)]
 pub struct CopyOptions {
@@ -321,7 +346,7 @@ pub struct ReadOptions {
 pub struct InfoOptions {
     /// Probe virtual S3 directories when an exact object is missing. Defaults to true.
     /// Explicit remote paths ending in `/` query directories for either value.
-    /// Both values query physical metadata until metadata providers support pending updates.
+    /// With a logical metadata provider, use false to include staged updates.
     pub strict: bool,
 }
 
