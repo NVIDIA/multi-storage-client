@@ -95,6 +95,13 @@ pub enum Credentials {
 pub trait CredentialsProvider: Send + Sync {
     /// Return currently usable credentials or an authentication failure.
     async fn credentials(&self) -> Result<Credentials>;
+
+    /// Whether a bundle backend may cache credentials until their refresh window
+    /// or, without an expiry, for the client lifetime.
+    /// Return false to check for rotation on each request.
+    fn cache_by_expiry(&self) -> bool {
+        true
+    }
 }
 
 /// Standard AWS shared-profile, process, SSO, role, web-identity and metadata chain.
@@ -261,6 +268,10 @@ impl FileCredentialsProvider {
 }
 #[async_trait]
 impl CredentialsProvider for FileCredentialsProvider {
+    fn cache_by_expiry(&self) -> bool {
+        false
+    }
+
     async fn credentials(&self) -> Result<Credentials> {
         let mut cache = self.cache.lock().await;
         let data = tokio::fs::read(&self.path).await.map_err(|_| {

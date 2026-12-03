@@ -49,7 +49,8 @@ pub use config::{ConfigLoader, ResolvedConfig};
 pub use error::{ErrorKind, MscError, Result};
 pub use path::ObjectPath;
 pub use provider::{
-    BaseStorageProvider, MetadataProvider, MetadataProviderFactory, MetadataProviderRegistry,
+    BaseStorageProvider, BundleBackend, MetadataProvider, MetadataProviderFactory,
+    MetadataProviderRegistry, ProviderBundle, ProviderBundleFactory, ProviderBundleRegistry,
     ProviderRegistry, ResolvedDeleteTarget, ResolvedPath, ResolvedPathState, StorageBackend,
     StorageProvider, manifest::ManifestMetadataProvider,
 };

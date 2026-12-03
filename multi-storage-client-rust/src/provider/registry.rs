@@ -14,10 +14,11 @@
 // limitations under the License.
 
 //! Built-in provider construction and application-owned factories.
-use super::{MetadataProvider, StorageBackend};
+use super::{BundleBackend, MetadataProvider, StorageBackend};
 use crate::{
-    ErrorKind, MscError, Result,
+    ErrorKind, MscError, Result, RetryPolicy,
     config::{ProfileConfig, ProviderConfig},
+    credentials::CredentialsProvider,
 };
 use futures::future::BoxFuture;
 use serde_json::Value;
@@ -148,16 +149,41 @@ impl ProviderRegistry {
     /// # Errors
     /// Returns configuration, credential, or unsupported-provider errors before I/O.
     pub async fn build(&self, profile: &ProfileConfig) -> Result<Arc<dyn StorageBackend>> {
+        self.build_with_credentials(profile, None).await
+    }
+
+    pub(crate) async fn build_bundle_backend(
+        &self,
+        backend: &BundleBackend,
+        retry: RetryPolicy,
+    ) -> Result<Arc<dyn StorageBackend>> {
+        self.build_with_credentials(
+            &ProfileConfig::for_storage(backend.storage.clone(), retry),
+            backend.credentials.clone(),
+        )
+        .await
+    }
+
+    async fn build_with_credentials(
+        &self,
+        profile: &ProfileConfig,
+        credentials: Option<Arc<dyn CredentialsProvider>>,
+    ) -> Result<Arc<dyn StorageBackend>> {
         profile.validate_runtime_support()?;
         profile.retry.validate()?;
         let config = profile.storage_provider.as_ref().ok_or_else(|| {
-            MscError::unsupported("composite/provider-bundle profiles in the S3 iteration")
+            MscError::unsupported("construct provider bundles through StorageClientBuilder")
         })?;
+        if credentials.is_some() && !matches!(config.provider_type.as_str(), "s3" | "s8k") {
+            return Err(MscError::unsupported(
+                "injected bundle credentials for this storage provider",
+            ));
+        }
         if let Some(factory) = self.factories.get(&config.provider_type) {
             return factory(profile.clone()).await;
         }
         match config.provider_type.as_str() {
-            "s3" | "s8k" => build_s3_provider(profile, config).await,
+            "s3" | "s8k" => build_s3_provider(profile, config, credentials).await,
             "file" => build_posix_provider(config),
             "gcs" | "azure" => Err(MscError::unsupported(
                 "GCS and Azure are deferred in the Rust foundation",
@@ -195,12 +221,31 @@ fn build_posix_provider(config: &ProviderConfig) -> Result<Arc<dyn StorageBacken
 async fn build_s3_provider(
     profile: &ProfileConfig,
     config: &ProviderConfig,
+    credentials: Option<Arc<dyn CredentialsProvider>>,
 ) -> Result<Arc<dyn StorageBackend>> {
     let mut options = super::s3::S3Options::from_config(config)?;
     if config.provider_type == "s8k" && !config.options.contains_key("infer_content_type") {
         options.infer_content_type = true;
     }
-    let credentials = crate::credentials::credentials_from_profile(profile).await?;
+    let credentials = if let Some(credentials) = credentials {
+        if options.skip_signature == Some(true) {
+            return Err(MscError::new(
+                ErrorKind::InvalidConfig,
+                "skip_signature conflicts with injected bundle credentials",
+            ));
+        }
+        options.skip_signature = Some(false);
+        let source: Arc<dyn CredentialsProvider> = if credentials.cache_by_expiry() {
+            Arc::new(crate::credentials::RefreshingCredentialsProvider::new(
+                credentials,
+            ))
+        } else {
+            credentials
+        };
+        Some(source)
+    } else {
+        crate::credentials::credentials_from_profile(profile).await?
+    };
     let provider = if let Some(credentials) = credentials {
         super::s3::S3Provider::new_with_credentials_provider(options, credentials)?
     } else {
@@ -221,6 +266,7 @@ async fn build_s3_provider(
 async fn build_s3_provider(
     _profile: &ProfileConfig,
     _config: &ProviderConfig,
+    _credentials: Option<Arc<dyn CredentialsProvider>>,
 ) -> Result<Arc<dyn StorageBackend>> {
     Err(MscError::new(
         ErrorKind::Unsupported,

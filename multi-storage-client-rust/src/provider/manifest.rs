@@ -152,9 +152,10 @@ impl ManifestMetadataProvider {
     ///
     /// # Errors
     /// Returns provider errors, `ManifestNotFound` on empty discovery, `Unsupported`
-    /// for other formats or versions, and `Integrity` for malformed manifests.
+    /// for multiple backends or unsupported formats or versions, and `Integrity`
+    /// for malformed manifests.
     pub async fn load(storage: &StorageClient, path: impl AsRef<str>) -> Result<Self> {
-        let storage = &storage.provider;
+        let storage = storage.physical_provider()?;
         let path = ObjectPath::new(path)?;
         let index = discover(storage, path).await?;
         let bytes = storage

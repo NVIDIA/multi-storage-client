@@ -653,7 +653,6 @@ fn deferred_configuration_is_validated_only_when_profiles_are_selected() {
             .unwrap();
     }
     for field in [
-        "provider_bundle",
         "storage_provider_profiles",
         "replicas",
         "autocommit",
@@ -705,6 +704,70 @@ fn metadata_provider_shares_the_provider_configuration_shape() {
     document["profiles"]["data"]["metadata_provider"]["options"] = json!(["invalid"]);
     let error = config(&document).err().unwrap();
     assert_eq!(error.field_path, "/profiles/data/metadata_provider/options");
+}
+
+#[test]
+fn provider_bundle_configuration_preserves_options_and_redacts_opaque_values() {
+    let mut document = json!({"profiles":{"data":{
+        "provider_bundle":{"type":"catalog.Bundle","options":{"opaque":{"value":"private-value"}}}
+    }}});
+    let resolved = config(&document).unwrap();
+    resolved.validate_runtime_support().unwrap();
+    let url = resolved.resolve("msc://data/example").unwrap();
+    assert_eq!(url.key.as_str(), "example");
+    assert_eq!(
+        url.profile_config.provider_bundle.unwrap().options["opaque"]["value"],
+        "private-value"
+    );
+    let redacted = resolved.redacted_document();
+    assert_eq!(
+        redacted["profiles"]["data"]["provider_bundle"]["type"],
+        "catalog.Bundle"
+    );
+    assert!(!format!("{resolved:?} {resolved}").contains("private-value"));
+
+    document["profiles"]["data"]["provider_bundle"]["options"] = json!(["invalid"]);
+    assert_eq!(
+        config(&document).err().unwrap().field_path,
+        "/profiles/data/provider_bundle/options"
+    );
+    document["profiles"]["data"]["provider_bundle"] = json!({"type":"  "});
+    assert_eq!(
+        config(&document).err().unwrap().field_path,
+        "/profiles/data/provider_bundle/type"
+    );
+    for field in [
+        "storage_provider",
+        "credentials_provider",
+        "metadata_provider",
+    ] {
+        let document = json!({"profiles":{"data":{
+            "provider_bundle":{"type":"catalog.Bundle"}, field:{"type":"other"}
+        }}});
+        assert_eq!(
+            config(&document).err().unwrap().field_path,
+            "/profiles/data/provider_bundle"
+        );
+    }
+}
+
+#[test]
+fn nested_provider_bundle_fields_follow_secret_key_redaction() {
+    let resolved = config(&json!({"profiles":{"data":{"storage_provider":{
+        "type":"custom.Storage","options":{
+            "provider_bundle":{"api_key":"fixture-private-value"},
+            "nested":{"provider_bundle":[{"api_key":"fixture-private-value"}]}
+        }
+    }}}}))
+    .unwrap();
+    let redacted = resolved.redacted_document();
+    let options = &redacted["profiles"]["data"]["storage_provider"]["options"];
+    assert_eq!(options["provider_bundle"]["api_key"], "[REDACTED]");
+    assert_eq!(
+        options["nested"]["provider_bundle"][0]["api_key"],
+        "[REDACTED]"
+    );
+    assert!(!format!("{resolved:?} {resolved}").contains("fixture-private-value"));
 }
 
 #[tokio::test]

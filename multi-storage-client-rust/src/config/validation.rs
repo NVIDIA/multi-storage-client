@@ -76,13 +76,22 @@ fn validate_provider_fields(profile: &Value, path: &str) -> Result<(), ConfigErr
         "storage_provider",
         "credentials_provider",
         "metadata_provider",
+        "provider_bundle",
     ] {
         if let Some(provider) = profile.get(kind).filter(|provider| !provider.is_null()) {
-            if kind == "metadata_provider" && provider == &Value::Bool(false) {
+            if matches!(kind, "metadata_provider" | "provider_bundle")
+                && provider == &Value::Bool(false)
+            {
                 continue;
             }
             let path = format!("{path}/{kind}");
             reject_unknown(provider, &["type", "options"], &path)?;
+            if kind == "provider_bundle" && !provider.get("type").is_some_and(Value::is_string) {
+                return Err(ConfigError::new(
+                    format!("{path}/type"),
+                    "type must be a string",
+                ));
+            }
             if provider
                 .get("options")
                 .is_some_and(|options| !options.is_object())
@@ -137,6 +146,10 @@ pub(super) fn validate_profiles(
                 format!("{path}/retry"),
                 "retry attempts, delays, and multiplier are invalid",
             )
+        })?;
+        profile.validate_bundle_selection().map_err(|mut error| {
+            error.field_path = format!("{path}{}", error.field_path);
+            error
         })?;
         if let Some(provider) = &profile.storage_provider {
             let provider_path = format!("{path}/storage_provider");

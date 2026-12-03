@@ -14,6 +14,7 @@
 // limitations under the License.
 
 use super::StorageClient;
+use super::backends::PhysicalProvider;
 use crate::{
     BatchFailure, BatchResult, CopyOptions, DeleteOptions, ErrorKind, MetadataProvider, MscError,
     ObjectKind, ObjectMetadata, ObjectPath, ResolvedPath, ResolvedPathState, Result,
@@ -36,24 +37,32 @@ enum DeleteProgress {
 }
 
 impl StorageClient {
-    pub(super) async fn read_path<'a>(&self, path: &'a str) -> Result<Cow<'a, str>> {
+    pub(super) async fn read_target<'a>(
+        &self,
+        path: &'a str,
+    ) -> Result<(&PhysicalProvider, Cow<'a, str>)> {
         let Some(metadata) = self.metadata_provider.as_deref() else {
-            return Ok(Cow::Borrowed(path));
+            return Ok((self.backends.single()?, Cow::Borrowed(path)));
         };
-        Ok(Cow::Owned(
-            self.existing_physical_path(metadata.realpath(path).await?)?
-                .into_string(),
-        ))
+        let (provider, physical) = self.existing_target(metadata.realpath(path).await?)?;
+        Ok((provider, Cow::Owned(physical.into_string())))
     }
 
-    fn existing_physical_path(&self, resolved: ResolvedPath) -> Result<ObjectPath> {
+    fn existing_target(&self, resolved: ResolvedPath) -> Result<(&PhysicalProvider, ObjectPath)> {
         if resolved.state != ResolvedPathState::Exists {
             return Err(MscError::new(
                 ErrorKind::NotFound,
                 "logical object does not exist",
             ));
         }
-        self.physical_path(resolved)
+        if self.backends.is_multiple() && resolved.physical_path.is_root() {
+            return Err(MscError::new(
+                ErrorKind::Integrity,
+                "logical object must resolve to a nonempty physical key",
+            ));
+        }
+        let provider = self.backends.select(resolved.profile.as_deref())?;
+        Ok((provider, resolved.physical_path))
     }
 
     pub(super) async fn write_path(
@@ -118,13 +127,16 @@ impl StorageClient {
     }
 
     fn physical_path(&self, resolved: ResolvedPath) -> Result<ObjectPath> {
-        if resolved.profile.is_some() && resolved.profile != self.profile {
-            return Err(MscError::unsupported("routing to another storage profile"));
-        }
+        self.backends.select(resolved.profile.as_deref())?;
         Ok(resolved.physical_path)
     }
 
     pub(super) fn writable_metadata(&self) -> Result<Option<&dyn MetadataProvider>> {
+        if self.backends.is_multiple() {
+            return Err(MscError::unsupported(
+                "mutation of a read-only multi-backend bundle",
+            ));
+        }
         let metadata = self.metadata_provider.as_deref();
         if metadata.is_some_and(|provider| !provider.is_writable()) {
             return Err(MscError::unsupported(
@@ -156,7 +168,7 @@ impl StorageClient {
         options: &mut CopyOptions,
         attributes: &mut BTreeMap<String, Value>,
     ) -> Result<ObjectPath> {
-        let physical = self.existing_physical_path(metadata.realpath(path).await?)?;
+        let (_, physical) = self.existing_target(metadata.realpath(path).await?)?;
         if !attributes.is_empty() {
             return Ok(physical);
         }
@@ -210,7 +222,8 @@ impl StorageClient {
             if let Some(physical) = self.mapped_delete_path(metadata, path, &options).await? {
                 let missing_ok = options.is_unconditional();
                 match self
-                    .provider
+                    .backends
+                    .single()?
                     .delete_object(physical.as_str(), options)
                     .await
                 {
@@ -264,7 +277,8 @@ impl StorageClient {
                 .context("delete", "metadata", path));
             }
         }
-        self.existing_physical_path(target.path).map(Some)
+        self.existing_target(target.path)
+            .map(|(_, path)| Some(path))
     }
 
     pub(super) async fn delete_many_mapped(
@@ -307,7 +321,11 @@ impl StorageClient {
 
         if !physical.is_empty() {
             let (keys, logical_indices): (Vec<_>, Vec<_>) = physical.into_iter().unzip();
-            let deleted = self.provider.delete_objects(&keys, options).await?;
+            let deleted = self
+                .backends
+                .single()?
+                .delete_objects(&keys, options)
+                .await?;
             for index in deleted.succeeded {
                 stage.extend(
                     logical_indices[index]

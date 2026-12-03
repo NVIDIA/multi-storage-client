@@ -21,19 +21,7 @@ pub(super) fn redact(value: &Value, all_values: bool) -> Value {
         Value::Object(fields) => Value::Object(
             fields
                 .iter()
-                .map(|(key, value)| {
-                    let secret = is_secret_key(key) && key != "credentials_provider";
-                    (
-                        key.clone(),
-                        if key == "credentials_provider" && !all_values {
-                            redact_credentials_provider(value)
-                        } else if secret {
-                            Value::String("[REDACTED]".into())
-                        } else {
-                            redact(value, all_values)
-                        },
-                    )
-                })
+                .map(|(key, value)| (key.clone(), redact_field(key, value, all_values)))
                 .collect(),
         ),
         Value::Array(values) => Value::Array(
@@ -48,15 +36,30 @@ pub(super) fn redact(value: &Value, all_values: bool) -> Value {
     }
 }
 
-fn redact_credentials_provider(value: &Value) -> Value {
+fn redact_field(key: &str, value: &Value, all_values: bool) -> Value {
+    if matches!(key, "credentials_provider" | "provider_bundle") && !all_values {
+        redact_provider_options(value)
+    } else if is_secret_key(key) && key != "credentials_provider" {
+        Value::String("[REDACTED]".into())
+    } else {
+        redact(value, all_values)
+    }
+}
+
+fn redact_provider_options(value: &Value) -> Value {
     match value.as_object() {
         Some(provider) => Value::Object(
             provider
                 .iter()
-                .map(|(field, value)| (field.clone(), redact(value, field == "options")))
+                .map(|(field, value)| {
+                    (
+                        field.clone(),
+                        redact_field(field, value, field == "options"),
+                    )
+                })
                 .collect(),
         ),
-        None => value.clone(),
+        None => redact(value, false),
     }
 }
 

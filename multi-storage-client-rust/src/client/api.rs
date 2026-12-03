@@ -25,6 +25,12 @@ use futures::StreamExt;
 use std::path::Path;
 
 impl StorageClient {
+    pub(crate) fn physical_provider(
+        &self,
+    ) -> Result<&crate::BaseStorageProvider<dyn crate::StorageBackend>> {
+        self.backends.single()
+    }
+
     /// Select a profile. Construction and credentials are deferred until build.
     #[must_use]
     pub fn builder(config: ResolvedConfig, profile: impl Into<String>) -> StorageClientBuilder {
@@ -49,30 +55,47 @@ impl StorageClient {
                 .get_object_metadata(path.as_ref(), !options.strict)
                 .await;
         }
-        crate::provider::resolve_metadata(&self.provider, path.as_ref(), options).await
+        crate::provider::resolve_metadata(self.backends.single()?, path.as_ref(), options).await
     }
 
     /// Test whether a path resolves to a regular object. Missing objects return false.
-    /// With logical metadata, verify the mapped object in physical storage.
+    /// With multiple backends, follow logical symlinks and check the committed
+    /// file entry and route without accessing storage. With a single backend
+    /// and logical metadata, also verify the mapped object in storage.
     ///
     /// # Errors
     /// Returns path, symlink-resolution, or provider errors other than missing objects.
     pub async fn is_file(&self, path: impl AsRef<str>) -> Result<bool> {
-        if self.metadata_provider.is_some() {
-            return match self.info(path.as_ref(), InfoOptions::default()).await {
-                Ok(entry) if matches!(entry.kind, ObjectKind::File | ObjectKind::Symlink) => {
-                    match self.read_path(path.as_ref()).await {
-                        Ok(physical) => self.provider.is_file(&physical).await,
-                        Err(error) if error.kind == ErrorKind::NotFound => Ok(false),
-                        Err(error) => Err(error),
-                    }
+        let path = path.as_ref();
+        let Some(metadata) = self.metadata_provider.as_deref() else {
+            return self.backends.single()?.is_file(path).await;
+        };
+        let multiple = self.backends.is_multiple();
+        let entry = if multiple && !matches!(path, "" | "/") {
+            crate::provider::resolve_symlink_metadata(path, |key| async move {
+                metadata.get_object_metadata(&key, false).await
+            })
+            .await
+            .map(|(_, entry)| entry)
+        } else {
+            self.info(path, InfoOptions::default()).await
+        };
+        match entry {
+            Ok(entry)
+                if entry.kind == ObjectKind::File
+                    || (!multiple && entry.kind == ObjectKind::Symlink) =>
+            {
+                match self.read_target(path).await {
+                    Ok(_) if multiple => Ok(true),
+                    Ok((provider, physical)) => provider.is_file(&physical).await,
+                    Err(error) if error.kind == ErrorKind::NotFound => Ok(false),
+                    Err(error) => Err(error),
                 }
-                Ok(_) => Ok(false),
-                Err(error) if error.kind == ErrorKind::NotFound => Ok(false),
-                Err(error) => Err(error),
-            };
+            }
+            Ok(_) => Ok(false),
+            Err(error) if error.kind == ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
         }
-        self.provider.is_file(path.as_ref()).await
     }
 
     /// Test whether the backend or logical namespace lists any keys for the given prefix.
@@ -97,8 +120,8 @@ impl StorageClient {
     /// # Errors
     /// Returns path, provider, size-limit, version-condition, or integrity errors.
     pub async fn read(&self, path: impl AsRef<str>, options: ReadOptions) -> Result<Bytes> {
-        let path = self.read_path(path.as_ref()).await?;
-        self.provider.get_object(&path, options).await
+        let (provider, path) = self.read_target(path.as_ref()).await?;
+        provider.get_object(&path, options).await
     }
 
     /// Download `remote` to `local`, creating missing parent directories and
@@ -113,8 +136,8 @@ impl StorageClient {
         local: impl AsRef<Path>,
         options: ReadOptions,
     ) -> Result<()> {
-        let remote = self.read_path(remote.as_ref()).await?;
-        self.provider
+        let (provider, remote) = self.read_target(remote.as_ref()).await?;
+        provider
             .download_file(&remote, local.as_ref(), options)
             .await
     }
@@ -132,7 +155,8 @@ impl StorageClient {
     ) -> Result<()> {
         let Some(metadata) = self.writable_metadata()? else {
             return self
-                .provider
+                .backends
+                .single()?
                 .put_object(path.as_ref(), bytes, options)
                 .await;
         };
@@ -143,7 +167,8 @@ impl StorageClient {
             .await?;
         let attributes = std::mem::take(&mut options.attributes);
         let mut entry = self
-            .provider
+            .backends
+            .single()?
             .write_impl(&physical, bytes, options, true)
             .await?;
         entry.attributes.extend(attributes);
@@ -166,7 +191,8 @@ impl StorageClient {
     ) -> Result<()> {
         let Some(metadata) = self.writable_metadata()? else {
             return self
-                .provider
+                .backends
+                .single()?
                 .upload_file(remote.as_ref(), local.as_ref(), options)
                 .await;
         };
@@ -177,7 +203,8 @@ impl StorageClient {
             .await?;
         let attributes = std::mem::take(&mut options.attributes);
         let mut entry = self
-            .provider
+            .backends
+            .single()?
             .upload_file_impl(&physical, local.as_ref(), options, true)
             .await?;
         entry.attributes.extend(attributes);
@@ -202,7 +229,8 @@ impl StorageClient {
     ) -> Result<()> {
         let Some(metadata) = self.writable_metadata()? else {
             return self
-                .provider
+                .backends
+                .single()?
                 .copy_object(source.as_ref(), destination.as_ref(), options)
                 .await;
         };
@@ -216,7 +244,8 @@ impl StorageClient {
             .write_path(metadata, logical.as_str(), &options.destination)
             .await?;
         let mut entry = self
-            .provider
+            .backends
+            .single()?
             .copy_impl(&source, &physical, options, true)
             .await?;
         entry.attributes = attributes;
@@ -253,7 +282,7 @@ impl StorageClient {
             entry.last_modified = Some(chrono::Utc::now());
             return metadata.add_file(key.as_str(), entry).await;
         }
-        self.provider.make_symlink(path, target).await
+        self.backends.single()?.make_symlink(path, target).await
     }
 
     /// Delete one exact key, failing if the requested object does not exist.
@@ -282,7 +311,10 @@ impl StorageClient {
             let _guard = self.lock_metadata(&key).await;
             return self.delete_mapped(metadata, key.as_str(), options).await;
         }
-        self.provider.delete_object(path.as_ref(), options).await
+        self.backends
+            .single()?
+            .delete_object(path.as_ref(), options)
+            .await
     }
 
     /// Delete in bounded batches while preserving original input indices.
@@ -303,7 +335,7 @@ impl StorageClient {
             let _guards = self.lock_all_metadata().await;
             return self.delete_many_mapped(metadata, paths, options).await;
         }
-        self.provider.delete_objects(paths, options).await
+        self.backends.single()?.delete_objects(paths, options).await
     }
 
     /// Return provider-ordered metadata. File-only streams resume after their last key.
@@ -315,7 +347,7 @@ impl StorageClient {
         if let Some(metadata) = &self.metadata_provider {
             return metadata.list_objects(options).await;
         }
-        self.provider.list_objects(options).await
+        self.backends.single()?.list_objects(options).await
     }
 
     /// List all descendant keys while preserving ordering and bounds.
@@ -339,12 +371,12 @@ impl StorageClient {
         Ok(())
     }
 
-    /// Drain provider-owned cleanup, including cancelled multipart uploads.
+    /// Drain cleanup for every backend, including cancelled multipart uploads.
     /// Call this on success and failure while the Tokio runtime is alive.
     ///
     /// # Errors
     /// Returns cleanup or task-join failures. Calling it again can retry cleanup.
     pub async fn shutdown(&self) -> Result<()> {
-        self.provider.shutdown().await
+        self.backends.shutdown().await
     }
 }
