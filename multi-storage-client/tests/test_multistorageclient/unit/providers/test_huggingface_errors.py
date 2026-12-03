@@ -64,6 +64,27 @@ def test_download_does_not_retry_permanent_http_error_behind_unreachable_hub(hf_
         hf_provider._download_file("data/a.bin", str(tmp_path / "a.bin"))
 
 
+def test_download_rate_limit_carries_reset_time(hf_provider, tmp_path):
+    response = requests.Response()
+    response.status_code = 429
+    response.headers["RateLimit"] = '"api";r=0;t=142'
+    hf_provider._hf_client.hf_hub_download.side_effect = HfHubHTTPError("429 Too Many Requests", response=response)
+
+    with pytest.raises(RetryableError) as exc_info:
+        hf_provider._download_file("data/a.bin", str(tmp_path / "a.bin"))
+
+    assert exc_info.value.retry_after == 142
+
+
+def test_download_rate_limit_without_reset_time(hf_provider, tmp_path):
+    hf_provider._hf_client.hf_hub_download.side_effect = _unreachable_with_http_status(429)
+
+    with pytest.raises(RetryableError) as exc_info:
+        hf_provider._download_file("data/a.bin", str(tmp_path / "a.bin"))
+
+    assert exc_info.value.retry_after is None
+
+
 def test_download_missing_file_raises_file_not_found(hf_provider, tmp_path):
     hf_provider._hf_client.hf_hub_download.side_effect = EntryNotFoundError("404 entry not found")
 

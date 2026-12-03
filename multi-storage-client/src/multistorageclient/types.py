@@ -944,6 +944,17 @@ class RetryableError(Exception):
     Exception raised for errors that should trigger a retry.
     """
 
+    def __init__(self, *args: object, retry_after: float | None = None):
+        """
+        :param args: The error message and any other exception arguments.
+        :param retry_after: Seconds the storage service asked callers to wait before retrying, such as the time
+            until a rate limit window resets. The retry waits at least this long, up to
+            :py:data:`multistorageclient.retry.MAX_RETRY_AFTER`.
+        """
+        super().__init__(*args)
+        #: Seconds the storage service asked callers to wait before retrying, if it said.
+        self.retry_after = retry_after
+
 
 @dataclass(frozen=True)
 class BatchTransferFailure:

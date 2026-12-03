@@ -953,6 +953,8 @@ In the example above, the retry will wait for 1.0, 2.0, 4.0 seconds before givin
 
 The exponential backoff delay calculation is: ``delay * (backoff_multiplier ** attempt)`` where attempt starts at 0. The ``backoff_multiplier`` defaults to 2.0 if not specified.
 
+When a storage service says how long to wait before retrying, such as the reset time of a Hugging Face rate limit, the retry waits that long instead if it's longer than the backoff delay, up to 5 minutes.
+
 *****
 Cache
 *****

@@ -179,6 +179,27 @@ class HuggingFaceStorageProvider(BaseStorageProvider):
         if hf_transfer_enabled and importlib.util.find_spec("hf_transfer") is None:
             raise ValueError(HF_TRANSFER_UNAVAILABLE_ERROR_MESSAGE)
 
+    def _rate_limit_reset_seconds(self, response) -> int | None:
+        """
+        Returns the seconds until the HuggingFace rate limit window resets, from the ``t`` in the
+        ``RateLimit`` header (for example ``"api";r=0;t=142``).
+
+        :param response: The HTTP response object containing rate limit headers.
+        :return: The seconds until the window resets, or ``None`` if the header doesn't say.
+        """
+        try:
+            rate_limit = response.headers["RateLimit"]
+        except Exception:
+            return None
+        for part in rate_limit.split(";"):
+            part = part.strip()
+            if part.startswith("t="):
+                try:
+                    return int(part[2:])
+                except ValueError:
+                    return None
+        return None
+
     def _parse_rate_limit_headers(self, response) -> str:
         """
         Parses HuggingFace rate limit headers and returns formatted information.
@@ -349,7 +370,9 @@ class HuggingFaceStorageProvider(BaseStorageProvider):
             raise RetryableError(f"Conflict Error for {repo_id}. {error_info}{quota_suffix}") from error
         elif status_code == 429:
             base_message = f"Rate limit exceeded when {operation} object(s) at {repo_id}/{path}. {error_info}"
-            raise RetryableError(f"{base_message}{quota_suffix}") from error
+            raise RetryableError(
+                f"{base_message}{quota_suffix}", retry_after=self._rate_limit_reset_seconds(response)
+            ) from error
         elif status_code == 503:
             raise RetryableError(
                 f"Service unavailable when {operation} object(s) at {repo_id}/{path}. {error_info}{quota_suffix}"
