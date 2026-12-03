@@ -133,7 +133,10 @@ def batch_retry(func: Callable | None = None, *, operation_name: str | None = No
 
     The decorated method must accept an ``indices`` argument that identifies the
     original item indices to attempt. On retry, only indices associated with
-    retryable item failures are attempted again.
+    retryable item failures are attempted again. Items that fail with a
+    non-retryable error don't stop the retryable items from being retried; once
+    those succeed or run out of attempts, a BatchTransferError reports every
+    item that still failed.
 
     :param func: Decorated batch method when used as ``@batch_retry``.
     :param operation_name: Optional operation name to use in retry log messages.
@@ -150,6 +153,9 @@ def batch_retry(func: Callable | None = None, *, operation_name: str | None = No
         ) -> Any:
             retry_config = getattr(storage_client_instance, "_retry_config", None)
             pending_indices = list(indices)
+            # Items that failed with a non-retryable error. They aren't attempted again, but the
+            # batch still raises them once the retryable items succeed or run out of attempts.
+            permanent_failures: list[BatchTransferFailure] = []
             name = operation_name or batch_func.__name__
 
             def _call_batch() -> Any:
@@ -158,31 +164,40 @@ def batch_retry(func: Callable | None = None, *, operation_name: str | None = No
             def _classify_error(error: Exception) -> _RetryDecision:
                 nonlocal pending_indices
                 if isinstance(error, BatchTransferError):
-                    batch_error, failed_indices = _remap_batch_transfer_error(error, pending_indices)
+                    batch_error, _ = _remap_batch_transfer_error(error, pending_indices)
+                    retryable_failures: list[BatchTransferFailure] = []
+                    for failure in batch_error.failures:
+                        if isinstance(failure.error, RetryableError):
+                            retryable_failures.append(failure)
+                        else:
+                            permanent_failures.append(failure)
 
-                    if any(not isinstance(failure.error, RetryableError) for failure in batch_error.failures):
-                        return _RetryDecision(
-                            retryable=False,
-                            error=batch_error,
-                            message=str(batch_error),
-                        )
+                    if not retryable_failures:
+                        all_failures = BatchTransferError(sorted(permanent_failures, key=lambda f: f.index))
+                        return _RetryDecision(retryable=False, error=all_failures, message=str(all_failures))
 
-                    pending_indices = failed_indices
+                    pending_indices = [failure.index for failure in retryable_failures]
+                    all_failures = BatchTransferError(
+                        sorted(permanent_failures + retryable_failures, key=lambda f: f.index)
+                    )
                     return _RetryDecision(
                         retryable=True,
-                        error=batch_error,
-                        message=f"{len(batch_error.failures)} item(s) failed",
+                        error=all_failures,
+                        message=f"{len(retryable_failures)} item(s) failed",
                     )
                 if isinstance(error, RetryableError):
                     return _RetryDecision(retryable=True, error=error, message=str(error))
                 return _RetryDecision(retryable=False, error=error, message=str(error))
 
-            return _run_with_retry(
+            result = _run_with_retry(
                 operation_name=name,
                 retry_config=retry_config,
                 call=_call_batch,
                 classify_error=_classify_error,
             )
+            if permanent_failures:
+                raise BatchTransferError(sorted(permanent_failures, key=lambda f: f.index))
+            return result
 
         return wrapper
 
