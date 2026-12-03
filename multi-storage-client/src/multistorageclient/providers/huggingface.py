@@ -23,7 +23,13 @@ from typing import IO, Any, TypeVar
 from urllib.parse import quote
 
 from huggingface_hub import CommitOperationCopy, HfApi, get_session
-from huggingface_hub.errors import EntryNotFoundError, HfHubHTTPError, RepositoryNotFoundError, RevisionNotFoundError
+from huggingface_hub.errors import (
+    EntryNotFoundError,
+    HfHubHTTPError,
+    LocalEntryNotFoundError,
+    RepositoryNotFoundError,
+    RevisionNotFoundError,
+)
 from huggingface_hub.hf_api import RepoFile, RepoFolder
 from huggingface_hub.utils import build_hf_headers, hf_raise_for_status  # pyright: ignore[reportPrivateImportUsage]
 
@@ -286,6 +292,11 @@ class HuggingFaceStorageProvider(BaseStorageProvider):
             raise FileNotFoundError(
                 f"Revision '{self._repo_revision}' not found in repository {repo_id}. "
                 f"Verify the branch, tag, or commit exists."
+            ) from error
+        except LocalEntryNotFoundError as error:
+            # hf_hub_download raises this when it can't fetch the file's metadata from the Hub, so the file may still exist.
+            raise RetryableError(
+                f"Could not reach HuggingFace when {operation} object(s) at {repo_id}/{path}: {error}"
             ) from error
         except EntryNotFoundError as error:
             raise FileNotFoundError(f"File not found in HuggingFace repository: {path}") from error
