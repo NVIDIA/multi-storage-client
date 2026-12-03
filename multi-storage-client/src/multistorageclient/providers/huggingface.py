@@ -19,11 +19,17 @@ import json
 import os
 import tempfile
 from collections.abc import Callable, Iterable, Iterator
-from typing import IO, Any, TypeVar
+from typing import IO, Any, NoReturn, TypeVar
 from urllib.parse import quote
 
 from huggingface_hub import CommitOperationCopy, HfApi, get_session
-from huggingface_hub.errors import EntryNotFoundError, HfHubHTTPError, RepositoryNotFoundError, RevisionNotFoundError
+from huggingface_hub.errors import (
+    EntryNotFoundError,
+    HfHubHTTPError,
+    LocalEntryNotFoundError,
+    RepositoryNotFoundError,
+    RevisionNotFoundError,
+)
 from huggingface_hub.hf_api import RepoFile, RepoFolder
 from huggingface_hub.utils import build_hf_headers, hf_raise_for_status  # pyright: ignore[reportPrivateImportUsage]
 
@@ -173,6 +179,27 @@ class HuggingFaceStorageProvider(BaseStorageProvider):
         if hf_transfer_enabled and importlib.util.find_spec("hf_transfer") is None:
             raise ValueError(HF_TRANSFER_UNAVAILABLE_ERROR_MESSAGE)
 
+    def _rate_limit_reset_seconds(self, response) -> int | None:
+        """
+        Returns the seconds until the HuggingFace rate limit window resets, from the ``t`` in the
+        ``RateLimit`` header (for example ``"api";r=0;t=142``).
+
+        :param response: The HTTP response object containing rate limit headers.
+        :return: The seconds until the window resets, or ``None`` if the header doesn't say.
+        """
+        try:
+            rate_limit = response.headers["RateLimit"]
+        except Exception:
+            return None
+        for part in rate_limit.split(";"):
+            part = part.strip()
+            if part.startswith("t="):
+                try:
+                    return int(part[2:])
+                except ValueError:
+                    return None
+        return None
+
     def _parse_rate_limit_headers(self, response) -> str:
         """
         Parses HuggingFace rate limit headers and returns formatted information.
@@ -287,53 +314,75 @@ class HuggingFaceStorageProvider(BaseStorageProvider):
                 f"Revision '{self._repo_revision}' not found in repository {repo_id}. "
                 f"Verify the branch, tag, or commit exists."
             ) from error
+        except LocalEntryNotFoundError as error:
+            # hf_hub_download raises this when it can't fetch the file's metadata from the Hub, so the file may still
+            # exist. Translate the HTTP error behind it when there is one, otherwise treat it as a connection error.
+            if isinstance(error.__cause__, HfHubHTTPError):
+                self._raise_http_error(error.__cause__, operation, repo_id, path)
+            raise RetryableError(
+                f"Could not reach HuggingFace when {operation} object(s) at {repo_id}/{path}: {error}"
+            ) from error
         except EntryNotFoundError as error:
             raise FileNotFoundError(f"File not found in HuggingFace repository: {path}") from error
         except FileNotFoundError:
             raise
         except HfHubHTTPError as error:
-            # Extract status code and parse rate limit headers
-            # Don't use hasattr() - it's unreliable with response objects
-            status_code = None
-            response = None
-
-            try:
-                response = error.response
-                if response is not None:
-                    status_code = response.status_code
-            except AttributeError:
-                pass
-
-            rate_limit_info = self._parse_rate_limit_headers(response)
-            quota_suffix = f" | {rate_limit_info}" if rate_limit_info else ""
-
-            error_info = f"repo_id: {repo_id}, path: {path}, status_code: {status_code}, error: {error}"
-
-            if status_code == 404:
-                raise FileNotFoundError(f"Object {repo_id}/{path} does not exist. {error_info}") from error
-            elif status_code == 409:
-                raise RetryableError(f"Conflict Error for {repo_id}. {error_info}{quota_suffix}") from error
-            elif status_code == 429:
-                base_message = f"Rate limit exceeded when {operation} object(s) at {repo_id}/{path}. {error_info}"
-                raise RetryableError(f"{base_message}{quota_suffix}") from error
-            elif status_code == 503:
-                raise RetryableError(
-                    f"Service unavailable when {operation} object(s) at {repo_id}/{path}. {error_info}{quota_suffix}"
-                ) from error
-            elif status_code in (408, 500, 502, 504):
-                raise RetryableError(
-                    f"Transient error ({status_code}) when {operation} object(s) at {repo_id}/{path}. {error_info}{quota_suffix}"
-                ) from error
-            else:
-                raise RuntimeError(
-                    f"HuggingFace API error during {operation} of {path}: {error}{quota_suffix}"
-                ) from error
+            self._raise_http_error(error, operation, repo_id, path)
         except (ConnectionError, TimeoutError, OSError) as error:
             raise RetryableError(
                 f"Connection error when {operation} object(s) at {repo_id}/{path}, error type: {type(error).__name__}"
             ) from error
         except Exception as error:
             raise RuntimeError(f"Unexpected error during {operation} of {path}: {error}") from error
+
+    def _raise_http_error(self, error: HfHubHTTPError, operation: str, repo_id: str, path: str) -> NoReturn:
+        """
+        Raises the standardized exception for a HuggingFace HTTP error.
+
+        :param error: The HuggingFace HTTP error.
+        :param operation: The type of operation being performed (e.g., "upload", "download", "delete").
+        :param repo_id: The HuggingFace repository ID.
+        :param path: The path of the object within the repository.
+        :raises RetryableError: For transient errors that can be retried (408, 409, 429, 5xx).
+        :raises FileNotFoundError: When the requested resource is not found.
+        :raises RuntimeError: For other non-retryable errors.
+        """
+        # Extract status code and parse rate limit headers
+        # Don't use hasattr() - it's unreliable with response objects
+        status_code = None
+        response = None
+
+        try:
+            response = error.response
+            if response is not None:
+                status_code = response.status_code
+        except AttributeError:
+            pass
+
+        rate_limit_info = self._parse_rate_limit_headers(response)
+        quota_suffix = f" | {rate_limit_info}" if rate_limit_info else ""
+
+        error_info = f"repo_id: {repo_id}, path: {path}, status_code: {status_code}, error: {error}"
+
+        if status_code == 404:
+            raise FileNotFoundError(f"Object {repo_id}/{path} does not exist. {error_info}") from error
+        elif status_code == 409:
+            raise RetryableError(f"Conflict Error for {repo_id}. {error_info}{quota_suffix}") from error
+        elif status_code == 429:
+            base_message = f"Rate limit exceeded when {operation} object(s) at {repo_id}/{path}. {error_info}"
+            raise RetryableError(
+                f"{base_message}{quota_suffix}", retry_after=self._rate_limit_reset_seconds(response)
+            ) from error
+        elif status_code == 503:
+            raise RetryableError(
+                f"Service unavailable when {operation} object(s) at {repo_id}/{path}. {error_info}{quota_suffix}"
+            ) from error
+        elif status_code in (408, 500, 502, 504):
+            raise RetryableError(
+                f"Transient error ({status_code}) when {operation} object(s) at {repo_id}/{path}. {error_info}{quota_suffix}"
+            ) from error
+        else:
+            raise RuntimeError(f"HuggingFace API error during {operation} of {path}: {error}{quota_suffix}") from error
 
     def _put_object(
         self,

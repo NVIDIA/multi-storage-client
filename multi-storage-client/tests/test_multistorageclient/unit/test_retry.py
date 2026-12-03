@@ -20,8 +20,15 @@ import pytest
 
 from multistorageclient import StorageClient, StorageClientConfig
 from multistorageclient.providers.gcs import GoogleStorageProvider
-from multistorageclient.retry import batch_retry, retry
-from multistorageclient.types import BatchTransferError, BatchTransferFailure, Range, RetryableError, StorageProvider
+from multistorageclient.retry import MAX_RETRY_AFTER, batch_retry, retry
+from multistorageclient.types import (
+    BatchTransferError,
+    BatchTransferFailure,
+    Range,
+    RetryableError,
+    RetryConfig,
+    StorageProvider,
+)
 
 
 class FakeStorageProvider:
@@ -487,3 +494,64 @@ def test_batch_retry_remaps_failures_without_retry_config():
         BatchOperation().run([0, 1, 2])
 
     assert [failure.index for failure in exc_info.value.failures] == [1]
+
+
+class RetryAfterOperation:
+    """Raises the given errors in order, then succeeds."""
+
+    def __init__(self, errors: list[Exception], delay: float = 0.0):
+        self._retry_config = RetryConfig(attempts=len(errors) + 1, delay=delay, backoff_multiplier=1.0)
+        self._errors = list(errors)
+
+    @retry
+    def run(self) -> str:
+        if self._errors:
+            raise self._errors.pop(0)
+        return "done"
+
+    @batch_retry(operation_name="batch_operation")
+    def run_batch(self, indices: list[int]) -> None:
+        if self._errors:
+            raise self._errors.pop(0)
+
+
+def _sleep_times(operation_call) -> list[float]:
+    sleep_times: list[float] = []
+    with patch("time.sleep", side_effect=sleep_times.append), patch("random.uniform", return_value=0.0):
+        operation_call()
+    return sleep_times
+
+
+def test_retry_waits_for_retry_after_hint():
+    operation = RetryAfterOperation([RetryableError("rate limited", retry_after=42)], delay=1.0)
+
+    assert _sleep_times(operation.run) == [42.0]
+
+
+def test_retry_keeps_backoff_when_longer_than_retry_after_hint():
+    operation = RetryAfterOperation([RetryableError("rate limited", retry_after=2)], delay=5.0)
+
+    assert _sleep_times(operation.run) == [5.0]
+
+
+def test_retry_caps_retry_after_hint():
+    operation = RetryAfterOperation([RetryableError("rate limited", retry_after=10_000)])
+
+    assert _sleep_times(operation.run) == [MAX_RETRY_AFTER]
+
+
+def test_batch_retry_waits_for_longest_retry_after_hint():
+    batch_error = BatchTransferError(
+        [
+            BatchTransferFailure(
+                index=i,
+                source_path=f"source-{i}",
+                destination_path=f"destination-{i}",
+                error=RetryableError("rate limited", retry_after=hint),
+            )
+            for i, hint in enumerate([10, None, 20])
+        ]
+    )
+    operation = RetryAfterOperation([batch_error])
+
+    assert _sleep_times(lambda: operation.run_batch([0, 1, 2])) == [20.0]

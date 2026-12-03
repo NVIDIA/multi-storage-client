@@ -38,16 +38,43 @@ class _RetryDecision:
     log_non_retryable: bool = True
 
 
-def sleep_before_retry(retry_config: Any, attempt: int) -> None:
+#: The longest wait, in seconds, that a storage service's retry-after hint can add before a retry.
+MAX_RETRY_AFTER = 300.0
+
+
+def sleep_before_retry(retry_config: Any, attempt: int, retry_after: float | None = None) -> None:
     """
     Sleep before the next retry attempt using MSC exponential backoff and jitter.
 
     :param retry_config: Retry configuration with delay and backoff multiplier fields.
     :param attempt: Zero-based retry attempt that just failed.
+    :param retry_after: Seconds the storage service asked callers to wait. When it's longer than the backoff,
+        the retry waits this long instead, up to :py:data:`MAX_RETRY_AFTER`.
     """
     delay = retry_config.delay * (retry_config.backoff_multiplier**attempt)
+    if retry_after is not None:
+        delay = max(delay, min(retry_after, MAX_RETRY_AFTER))
     delay += random.uniform(0, 1)
     time.sleep(delay)
+
+
+def _retry_after(error: Exception) -> float | None:
+    """
+    Return the longest retry-after hint carried by a retryable error, or by the retryable items of a batch error.
+
+    :param error: The classified error of the attempt that just failed.
+    :return: The hint in seconds, or ``None`` when no retryable error carries one.
+    """
+    if isinstance(error, BatchTransferError):
+        hints = [
+            failure.error.retry_after
+            for failure in error.failures
+            if isinstance(failure.error, RetryableError) and failure.error.retry_after is not None
+        ]
+        return max(hints, default=None)
+    if isinstance(error, RetryableError):
+        return error.retry_after
+    return None
 
 
 def _run_with_retry(
@@ -82,7 +109,7 @@ def _run_with_retry(
 
             logger.warning("Attempt %d failed for %s: %s", attempt + 1, operation_name, decision.message)
             if attempt < attempts - 1:
-                sleep_before_retry(retry_config, attempt)
+                sleep_before_retry(retry_config, attempt, _retry_after(decision.error))
             else:
                 logger.error("All retry attempts failed for %s", operation_name)
                 raise decision.error
