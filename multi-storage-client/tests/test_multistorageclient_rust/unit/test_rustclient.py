@@ -42,6 +42,74 @@ from multistorageclient_rust import (  # pyright: ignore[reportAttributeAccessIs
 from .utils import RefreshableTestCredentialsProvider
 
 
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("missing_responses", [1, 2])
+@pytest.mark.asyncio
+async def test_upload_missing_etag_retry(tmp_path, batch, missing_responses):
+    bodies = []
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        try:
+            request = (await reader.readuntil(b"\r\n\r\n")).decode()
+            assert request.startswith("PUT /test-bucket/key ")
+            headers = dict(line.lower().split(":", 1) for line in request.split("\r\n")[1:] if ":" in line)
+            bodies.append(await reader.readexactly(int(headers["content-length"])))
+            response = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n"
+            if len(bodies) > missing_responses:
+                response += 'ETag: "test"\r\n'
+            writer.write((response + "\r\n").encode())
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    async with server:
+        config = StorageClientConfig.from_dict(
+            {
+                "profiles": {
+                    "default": {
+                        "retry": {"attempts": 2, "delay": 0},
+                        "storage_provider": {
+                            "type": "s3",
+                            "options": {
+                                "base_path": "test-bucket",
+                                "endpoint_url": f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}",
+                                "region_name": "us-east-1",
+                                "rust_client": {"allow_http": True, "retry": {"attempts": 0}},
+                            },
+                        },
+                        "credentials_provider": {
+                            "type": "S3Credentials",
+                            "options": {"access_key": "test", "secret_key": "test"},
+                        },
+                    }
+                }
+            },
+            profile="default",
+        )
+        client = StorageClient(config)
+        path = tmp_path / "upload"
+        path.write_bytes(b"retry the complete file")
+
+        def upload():
+            if batch:
+                client.upload_files(["key"], [str(path)])
+            else:
+                client.upload_file("key", str(path))
+
+        if missing_responses == 1:
+            await asyncio.to_thread(upload)
+        else:
+            with pytest.raises(BatchTransferError if batch else RetryableError) as error:
+                await asyncio.to_thread(upload)
+            if batch:
+                assert isinstance(error.value, BatchTransferError)
+                assert len(error.value.failures) == 1
+                assert isinstance(error.value.failures[0].error, RetryableError)
+        assert bodies == [path.read_bytes()] * 2
+
+
 @pytest.mark.parametrize(
     "multipart,stalled,partial",
     [(False, False, False), (True, False, False), (False, True, False), (True, True, False), (True, True, True)],

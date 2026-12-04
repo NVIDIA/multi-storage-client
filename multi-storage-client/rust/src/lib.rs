@@ -132,7 +132,7 @@ impl From<object_store::Error> for StorageError {
     /// This conversion:
     /// 1. Formats the entire error chain for better debugging.
     /// 2. Extracts HTTP status codes for specific error types (NotFound, PermissionDenied, etc.).
-    /// 3. Classifies specific connection and credential errors as `RetryExhaustedError`.
+    /// 3. Classifies connection, credential, and missing ETag errors as `RetryExhaustedError`.
     /// 4. Wraps other errors as generic `ObjectStoreError`.
     fn from(err: object_store::Error) -> Self {
         let error_msg = format_error_chain(&err);
@@ -143,10 +143,11 @@ impl From<object_store::Error> for StorageError {
         if let Some(code) = status_code {
             return StorageError::HttpError(error_msg, Some(code))
         } else {
-            // Errors cannot be classified as retryable
+            // These failures can be retried by the Python layer.
             if error_msg.contains("HTTP error: error sending request") ||
                 error_msg.contains("HTTP error: request or response body error") ||
-                error_msg.contains("Failed to refresh credentials") {
+                error_msg.contains("Failed to refresh credentials") ||
+                error_msg.contains("ETag Header missing from response") {
                 return StorageError::RetryExhaustedError(error_msg)
             }
 
@@ -1437,6 +1438,28 @@ mod tests {
             }
             _ => panic!("Expected RetryExhaustedError for HTTP error pattern"),
         }
+    }
+
+    #[test]
+    fn test_missing_etag_is_retryable() {
+        let error = object_store::Error::Generic {
+            store: "S3",
+            source: Box::new(io::Error::other("ETag Header missing from response")),
+        };
+        let expected = format_error_chain(&error);
+        assert!(matches!(
+            StorageError::from(error),
+            StorageError::RetryExhaustedError(message) if message == expected
+        ));
+
+        let error = object_store::Error::Generic {
+            store: "S3",
+            source: Box::new(io::Error::other("ETag Header invalid")),
+        };
+        assert!(matches!(
+            StorageError::from(error),
+            StorageError::ObjectStoreError(_)
+        ));
     }
 
     #[test]
