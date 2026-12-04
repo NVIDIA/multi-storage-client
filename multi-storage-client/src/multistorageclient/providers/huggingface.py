@@ -259,6 +259,19 @@ class HuggingFaceStorageProvider(BaseStorageProvider):
 
         return ""
 
+    def _rate_limit_suffix(self, error: BaseException) -> str:
+        """
+        Returns the rate limit information from the Hub response behind an error, formatted for an error message.
+
+        :param error: The error raised by huggingface_hub. Its response, or the response of the error it wraps, is used.
+        :return: `` | <rate limit information>``, or an empty string if no response carries rate limit headers.
+        """
+        response = getattr(error, "response", None)
+        if response is None:
+            response = getattr(error.__cause__, "response", None)
+        rate_limit_info = self._parse_rate_limit_headers(response)
+        return f" | {rate_limit_info}" if rate_limit_info else ""
+
     def _translate_errors(
         self,
         func: Callable[[], _T],
@@ -286,20 +299,23 @@ class HuggingFaceStorageProvider(BaseStorageProvider):
         except RepositoryNotFoundError as error:
             raise FileNotFoundError(
                 f"Repository not found or access denied: {repo_id}. "
-                f"Verify the repository exists and you have access permissions."
+                f"Verify the repository exists and you have access permissions.{self._rate_limit_suffix(error)}"
             ) from error
         except RevisionNotFoundError as error:
             raise FileNotFoundError(
                 f"Revision '{self._repo_revision}' not found in repository {repo_id}. "
-                f"Verify the branch, tag, or commit exists."
+                f"Verify the branch, tag, or commit exists.{self._rate_limit_suffix(error)}"
             ) from error
         except LocalEntryNotFoundError as error:
             # hf_hub_download raises this when it can't fetch the file's metadata from the Hub, so the file may still exist.
             raise RetryableError(
                 f"Could not reach HuggingFace when {operation} object(s) at {repo_id}/{path}: {error}"
+                f"{self._rate_limit_suffix(error)}"
             ) from error
         except EntryNotFoundError as error:
-            raise FileNotFoundError(f"File not found in HuggingFace repository: {path}") from error
+            raise FileNotFoundError(
+                f"File not found in HuggingFace repository: {path}{self._rate_limit_suffix(error)}"
+            ) from error
         except FileNotFoundError:
             raise
         except HfHubHTTPError as error:
@@ -321,7 +337,9 @@ class HuggingFaceStorageProvider(BaseStorageProvider):
             error_info = f"repo_id: {repo_id}, path: {path}, status_code: {status_code}, error: {error}"
 
             if status_code == 404:
-                raise FileNotFoundError(f"Object {repo_id}/{path} does not exist. {error_info}") from error
+                raise FileNotFoundError(
+                    f"Object {repo_id}/{path} does not exist. {error_info}{quota_suffix}"
+                ) from error
             elif status_code == 409:
                 raise RetryableError(f"Conflict Error for {repo_id}. {error_info}{quota_suffix}") from error
             elif status_code == 429:
