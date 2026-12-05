@@ -103,7 +103,11 @@ For AIStore workloads using a SPIFFE Workload API, install
 exchanges it for a service token, and caches it. Long-running AIStore clients
 require request-time credential refresh
 (`PR #284 <https://github.com/NVIDIA/multi-storage-client/pull/284>`_);
-without it, recreate clients before token expiry.
+without it, construct a fresh ``StorageClientConfig`` and ``StorageClient``
+before token expiry. Shortcuts such as ``msc.open`` and ``msc.glob`` cache clients
+per profile; creating a separate client does not replace that cache. Until
+request-time refresh is available, restart the process before expiry or use
+explicitly managed clients with fresh configurations.
 Set the exchange endpoint, its SPIFFE audience, and the target service audience
 as shown in :doc:`/references/configuration`. Keep certificate verification enabled.
 

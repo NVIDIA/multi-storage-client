@@ -14,7 +14,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 from urllib.parse import parse_qs
@@ -36,11 +36,12 @@ def exchange():
     with (
         patch("multistorageclient.providers.spiffe.WorkloadApiClient") as workload,
         patch("multistorageclient.providers.spiffe.urllib.request.build_opener") as build,
-        patch("multistorageclient.providers.spiffe.time.monotonic", return_value=100) as clock,
+        patch("multistorageclient.providers.spiffe.time") as clock,
     ):
         workload.return_value.__enter__.return_value.fetch_jwt_svid.return_value = SimpleNamespace(
             token="identity-token"
         )
+        clock.monotonic.return_value = 100
         opener = build.return_value
         opener.open.side_effect = lambda *a, **kw: io.BytesIO(
             json.dumps(
@@ -51,7 +52,7 @@ def exchange():
                 }
             ).encode()
         )
-        yield workload, opener, clock
+        yield workload, opener, clock.monotonic
 
 
 def test_refresh_and_config_loading(exchange):
@@ -135,6 +136,31 @@ def test_exchange_options_are_independent_of_storage(exchange, provider_type, ex
     assert provider._options["timeout"] == exchange_options.get("timeout", 45.0)
     assert provider._options["ca_cert"] == exchange_options.get("ca_cert")
     tls.assert_called_once_with(cafile=exchange_options.get("ca_cert"))
+
+
+def test_same_named_custom_provider_inherits_storage_options(monkeypatch):
+    import sys
+
+    class SPIFFETokenExchangeCredentialsProvider:
+        def __init__(self, timeout=45.0):
+            self.timeout = timeout
+
+    module = ModuleType("custom_credentials")
+    module.__dict__["SPIFFETokenExchangeCredentialsProvider"] = SPIFFETokenExchangeCredentialsProvider
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    config = StorageClientConfig.from_dict(
+        {
+            "profiles": {
+                "test": {
+                    "storage_provider": {"type": "file", "options": {"base_path": "/tmp", "timeout": 12.0}},
+                    "credentials_provider": {"type": "custom_credentials.SPIFFETokenExchangeCredentialsProvider"},
+                }
+            }
+        },
+        "test",
+    )
+    assert isinstance(config.credentials_provider, SPIFFETokenExchangeCredentialsProvider)
+    assert config.credentials_provider.timeout == 12.0
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
