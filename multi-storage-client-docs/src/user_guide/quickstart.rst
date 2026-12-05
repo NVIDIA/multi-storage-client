@@ -94,6 +94,16 @@ Each profile object configures the providers and options for a storage client. T
 
 See :doc:`/references/configuration` for the complete configuration schema.
 
+Workload identity authentication
+================================
+
+For AIStore workloads using a SPIFFE Workload API, install
+``multi-storage-client[aistore,spiffe]`` and configure the
+``SPIFFETokenExchangeCredentials`` credential provider. It fetches a JWT-SVID,
+exchanges it for a service token, and renews the token on demand before expiry.
+Set the exchange endpoint, its SPIFFE audience, and the target service audience
+as shown in :doc:`/references/configuration`. Keep certificate verification enabled.
+
 Dictionary-Based
 ================
 

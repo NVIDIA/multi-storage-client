@@ -26,6 +26,8 @@ from aistore.sdk.authn import AuthNClient
 from aistore.sdk.errors import AISError
 from aistore.sdk.obj.content_iterator import ParallelBuffer
 from dateutil.parser import parse as dateutil_parser
+from requests import PreparedRequest
+from requests.auth import AuthBase
 from requests.exceptions import ChunkedEncodingError, ConnectionError, HTTPError, ReadTimeout
 from urllib3.util import Retry
 
@@ -51,6 +53,15 @@ DOWNLOAD_CHUNK_SIZE = 1024 * 1024
 DOWNLOAD_ATTEMPTS = 6
 
 logger = logging.getLogger(__name__)
+
+
+class _RefreshingAISAuth(AuthBase):
+    def __init__(self, credentials_provider: CredentialsProvider) -> None:
+        self._credentials_provider = credentials_provider
+
+    def __call__(self, request: PreparedRequest) -> PreparedRequest:
+        request.headers["Authorization"] = f"Bearer {self._credentials_provider.get_credentials().token}"
+        return request
 
 
 class StaticAISCredentialProvider(CredentialsProvider):
@@ -150,10 +161,14 @@ class AIStoreStorageProvider(BaseStorageProvider):
             retry_config = RetryConfig.default()
             retry_config.http_retry = Retry(**retry)
         token = None
+        self._refreshing_auth: _RefreshingAISAuth | None = None
         if timeout is None:
             timeout = float(DEFAULT_READ_TIMEOUT)
         if credentials_provider:
-            token = credentials_provider.get_credentials().token
+            credentials = credentials_provider.get_credentials()
+            token = credentials.token
+            if credentials.expiration is not None:
+                self._refreshing_auth = _RefreshingAISAuth(credentials_provider)
             self.client = Client(
                 endpoint=endpoint,
                 retry_config=retry_config,
@@ -186,6 +201,8 @@ class AIStoreStorageProvider(BaseStorageProvider):
         :return: The result of the object storage operation, typically the return value of the `func` callable.
         """
 
+        if self._refreshing_auth is not None:
+            self.client.bucket(bucket).client.session_manager.session.auth = self._refreshing_auth
         try:
             return func()
         except AISError as error:
