@@ -795,13 +795,19 @@ class StorageClientConfigLoader:
             module_name = ".providers"
             cls = import_class(class_name, module_name, PACKAGE_NAME)
 
+        if cls.__module__ == f"{PACKAGE_NAME}.providers.spiffe":
+            from .providers.spiffe import SPIFFETokenExchangeCredentialsProvider
+
+            if cls is SPIFFETokenExchangeCredentialsProvider:
+                return cls(**credentials_provider_dict.get("options", {}))
+
         # Propagate storage provider options to credentials provider since they may be
         # required by some credentials providers to scope the credentials.
         import inspect
 
         init_params = list(inspect.signature(cls.__init__).parameters)[1:]  # skip 'self'
         options = credentials_provider_dict.get("options", {})
-        if storage_options and class_name != "SPIFFETokenExchangeCredentialsProvider":
+        if storage_options:
             for storage_provider_option in storage_options:
                 if storage_provider_option in init_params and storage_provider_option not in options:
                     options[storage_provider_option] = storage_options[storage_provider_option]
