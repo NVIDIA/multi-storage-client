@@ -59,7 +59,6 @@ def __getattr__(name: str) -> Any:
         "HuggingFaceCredentialsProvider": ".huggingface",
         # File-based credentials
         "FileBasedCredentialsProvider": ".file_credentials",
-        "SPIFFETokenExchangeCredentialsProvider": ".spiffe",
     }
 
     if name in module_map:
@@ -82,7 +81,6 @@ def __getattr__(name: str) -> Any:
                 ".ais": ["aistore"],
                 ".ais_s3": ["boto3", "aistore"],
                 ".huggingface": ["huggingface"],
-                ".spiffe": ["spiffe"],
             }
 
             required_packages = ",".join(package_map.get(module_name, [module_name.lstrip(".")]))

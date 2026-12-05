@@ -104,7 +104,6 @@ CREDENTIALS_PROVIDER_MAPPING = {
     "GoogleServiceAccountCredentialsProvider": "GoogleServiceAccountCredentialsProvider",
     "HuggingFaceCredentials": "HuggingFaceCredentialsProvider",
     "FileBasedCredentials": "FileBasedCredentialsProvider",
-    "SPIFFETokenExchangeCredentials": "SPIFFETokenExchangeCredentialsProvider",
 }
 
 
