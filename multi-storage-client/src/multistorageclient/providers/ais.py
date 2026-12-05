@@ -60,7 +60,12 @@ class _RefreshingAISAuth(AuthBase):
         self._credentials_provider = credentials_provider
 
     def __call__(self, request: PreparedRequest) -> PreparedRequest:
-        request.headers["Authorization"] = f"Bearer {self._credentials_provider.get_credentials().token}"
+        try:
+            self._credentials_provider.refresh_credentials()
+            token = self._credentials_provider.get_credentials().token
+        except Exception as error:
+            raise RuntimeError("Failed to refresh AIStore credentials") from error
+        request.headers["Authorization"] = f"Bearer {token}"
         return request
 
 
