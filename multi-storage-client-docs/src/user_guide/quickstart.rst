@@ -94,6 +94,16 @@ Each profile object configures the providers and options for a storage client. T
 
 See :doc:`/references/configuration` for the complete configuration schema.
 
+Refreshing AIStore credentials
+================================
+
+The Python AIStore provider supports expiring bearer credentials from custom
+credential providers. When the initial credentials include an ``expiration``,
+it calls ``get_credentials()`` for each HTTP request so the provider can renew
+the token when needed. The AIStore SDK client is reused. Credential refresh
+errors fail the request; credentials without an expiration keep their existing
+static-token behavior.
+
 Dictionary-Based
 ================
 
