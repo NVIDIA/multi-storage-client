@@ -104,6 +104,7 @@ CREDENTIALS_PROVIDER_MAPPING = {
     "GoogleServiceAccountCredentialsProvider": "GoogleServiceAccountCredentialsProvider",
     "HuggingFaceCredentials": "HuggingFaceCredentialsProvider",
     "FileBasedCredentials": "FileBasedCredentialsProvider",
+    "SPIFFETokenExchangeCredentials": "SPIFFETokenExchangeCredentialsProvider",
 }
 
 
@@ -793,6 +794,12 @@ class StorageClientConfigLoader:
             class_name = CREDENTIALS_PROVIDER_MAPPING[credentials_provider_dict["type"]]
             module_name = ".providers"
             cls = import_class(class_name, module_name, PACKAGE_NAME)
+
+        if cls.__module__ == f"{PACKAGE_NAME}.providers.spiffe":
+            from .providers.spiffe import SPIFFETokenExchangeCredentialsProvider
+
+            if cls is SPIFFETokenExchangeCredentialsProvider:
+                return cls(**credentials_provider_dict.get("options", {}))
 
         # Propagate storage provider options to credentials provider since they may be
         # required by some credentials providers to scope the credentials.
