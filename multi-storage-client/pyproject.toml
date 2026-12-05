@@ -46,10 +46,6 @@ source = "https://github.com/NVIDIA/multi-storage-client"
 documentation = "https://nvidia.github.io/multi-storage-client/"
 
 [project.optional-dependencies]
-spiffe = [
-    "spiffe>=0.4,<1"
-]
-
 # Observability.
 observability-otel = [
     "opentelemetry-sdk>=1.45.2,<2",

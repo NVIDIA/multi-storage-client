@@ -94,15 +94,15 @@ Each profile object configures the providers and options for a storage client. T
 
 See :doc:`/references/configuration` for the complete configuration schema.
 
-Workload identity authentication
+Refreshing AIStore credentials
 ================================
 
-For AIStore workloads using a SPIFFE Workload API, install
-``multi-storage-client[aistore,spiffe]`` and configure the
-``SPIFFETokenExchangeCredentials`` credential provider. It fetches a JWT-SVID,
-exchanges it for a service token, and renews the token on demand before expiry.
-Set the exchange endpoint, its SPIFFE audience, and the target service audience
-as shown in :doc:`/references/configuration`. Keep certificate verification enabled.
+The Python AIStore provider supports expiring bearer credentials from custom
+credential providers. When the initial credentials include an ``expiration``,
+it calls ``get_credentials()`` for each HTTP request so the provider can renew
+the token when needed. The AIStore SDK client is reused. Credential refresh
+errors fail the request; credentials without an expiration keep their existing
+static-token behavior.
 
 Dictionary-Based
 ================
