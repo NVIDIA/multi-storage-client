@@ -3,6 +3,8 @@
 
 import io
 import json
+import multiprocessing
+import os
 import pickle
 import ssl
 import subprocess
@@ -99,9 +101,82 @@ def test_concurrent_refresh_and_serialization(exchange):
     assert b"access-token" not in serialized and b"identity-token" not in serialized
     pickle.loads(serialized).get_credentials()
     assert opener.open.call_count == 2
-    with patch("multistorageclient.providers.spiffe.os.getpid", return_value=-1):
-        provider.get_credentials()
-    assert opener.open.call_count == 3
+
+
+@pytest.mark.parametrize(
+    "provider_type",
+    ["SPIFFETokenExchangeCredentials", "multistorageclient.providers.spiffe.SPIFFETokenExchangeCredentialsProvider"],
+)
+@pytest.mark.parametrize("exchange_options", [{}, {"timeout": 12.0, "ca_cert": "exchange-ca.pem"}])
+def test_exchange_options_are_independent_of_storage(exchange, provider_type, exchange_options):
+    with patch("multistorageclient.providers.spiffe.ssl.create_default_context") as tls:
+        config = StorageClientConfig.from_dict(
+            {
+                "profiles": {
+                    "test": {
+                        "storage_provider": {
+                            "type": "ais",
+                            "options": {
+                                "base_path": "bucket",
+                                "endpoint": "https://ais.test",
+                                "timeout": (3.0, 10.0),
+                                "ca_cert": "ais-ca.pem",
+                                "skip_verify": False,
+                            },
+                        },
+                        "credentials_provider": {"type": provider_type, "options": OPTIONS | exchange_options},
+                    }
+                }
+            },
+            "test",
+        )
+    provider = config.credentials_provider
+    assert isinstance(provider, SPIFFETokenExchangeCredentialsProvider)
+    assert provider._options["timeout"] == exchange_options.get("timeout", 45.0)
+    assert provider._options["ca_cert"] == exchange_options.get("ca_cert")
+    tls.assert_called_once_with(cafile=exchange_options.get("ca_cert"))
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
+def test_concurrent_refresh_after_fork_with_inherited_lock(exchange):
+    _, opener, _ = exchange
+    provider = SPIFFETokenExchangeCredentialsProvider(**OPTIONS)
+    parent_credentials = provider.get_credentials()
+    context = multiprocessing.get_context("fork")
+    receiver, sender = context.Pipe(duplex=False)
+
+    def child():
+        assert provider._credentials is None
+        assert not provider._lock.locked()
+        barrier = threading.Barrier(8)
+
+        def get(_):
+            barrier.wait()
+            return provider.get_credentials()
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            values = list(pool.map(get, range(8)))
+        sender.send((all(v is values[0] for v in values), values[0] is not parent_credentials, opener.open.call_count))
+        sender.close()
+
+    process = context.Process(target=child)
+    try:
+        with provider._lock:
+            process.start()
+        sender.close()
+        process.join(timeout=10)
+        assert not process.is_alive(), "Child credential refresh deadlocked"
+        assert process.exitcode == 0
+        assert receiver.poll()
+        assert receiver.recv() == (True, True, 2)
+        assert provider.get_credentials() is parent_credentials
+        opener.open.assert_called_once()
+    finally:
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=5)
+        receiver.close()
+        sender.close()
 
 
 @pytest.mark.parametrize("lifetime", [1, 30])

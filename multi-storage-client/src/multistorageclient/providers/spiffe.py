@@ -10,12 +10,15 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import weakref
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from spiffe import WorkloadApiClient
 
 from ..types import Credentials, CredentialsProvider
+
+_PROVIDERS: weakref.WeakSet["SPIFFETokenExchangeCredentialsProvider"] = weakref.WeakSet()
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -71,8 +74,8 @@ class SPIFFETokenExchangeCredentialsProvider(CredentialsProvider):
         }
         self._credentials: Credentials | None = None
         self._refresh_at = 0.0
-        self._pid = os.getpid()
         self._lock = threading.Lock()
+        _PROVIDERS.add(self)
 
     def get_credentials(self) -> Credentials:
         """Return cached credentials, exchanging a fresh identity when refresh is due."""
@@ -82,9 +85,6 @@ class SPIFFETokenExchangeCredentialsProvider(CredentialsProvider):
 
     def refresh_credentials(self) -> None:
         """Refresh before expiration; concurrent callers share one exchange per process."""
-        if self._pid != os.getpid():
-            self._lock = threading.Lock()
-            self._credentials, self._refresh_at, self._pid = None, 0.0, os.getpid()
         if time.monotonic() < self._refresh_at:
             return
         with self._lock:
@@ -140,3 +140,14 @@ class SPIFFETokenExchangeCredentialsProvider(CredentialsProvider):
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         self.__init__(**state)
+
+
+def _after_fork() -> None:
+    for provider in _PROVIDERS:
+        provider._lock = threading.Lock()
+        provider._credentials = None
+        provider._refresh_at = 0.0
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
