@@ -815,6 +815,47 @@ Options: See parameters in :py:class:`multistorageclient.providers.gcs.GoogleSer
              client_x509_cert_url: https://www.googleapis.com/robot/v1/metadata/x509/{key}%40{project}.iam.gserviceaccount.com
              universe_domain: googleapis.com
 
+``SPIFFETokenExchangeCredentials``
+-------------------------------------
+
+Exchanges a JWT-SVID from a local SPIFFE Workload API (such as Teleport tbot) for
+an OAuth bearer token using RFC 8693. Install ``multi-storage-client[aistore,spiffe]``
+to use it with the Python AIStore provider. The exchange service must accept JWT
+subject tokens and return ``access_token``, ``token_type: Bearer`` and a positive
+``expires_in`` in seconds. Access tokens may be opaque; no JWT claims are assumed.
+
+.. code-block:: yaml
+
+   profiles:
+     workload:
+       storage_provider:
+         type: ais
+         options:
+           endpoint: https://ais.example.com
+           base_path: training-data
+           skip_verify: false
+       credentials_provider:
+         type: SPIFFETokenExchangeCredentials
+         options:
+           token_endpoint: https://identity.example.com/token
+           audience: ais-cluster-id
+           spiffe_audience: https://identity.example.com
+           socket_path: unix:///run/workload-api.sock
+           # ca_cert: /etc/ssl/identity-ca.pem
+
+The JWT-SVID audience identifies the exchange service; ``audience`` identifies
+the destination service. Socket access must attest the calling process as the
+intended workload user. The provider does not start tbot or grant permissions.
+
+Credentials are cached in memory and refreshed on demand before expiration;
+there is no background thread. Concurrent callers share an exchange per process.
+Forked or deserialized providers obtain new credentials. AIStore clients need
+request-time credential refresh to pick up renewed tokens without being recreated.
+Exchange failures fail the request instead of silently using stale credentials. HTTPS certificate verification is required for the exchange,
+and redirects are refused. This credential provider is Python-only.
+
+Options: See :py:class:`multistorageclient.providers.spiffe.SPIFFETokenExchangeCredentialsProvider`.
+
 ``FileBasedCredentials``
 -------------------------
 File-based credentials provider that reads credentials from a JSON file following the AWS external process credential provider format.
