@@ -801,7 +801,7 @@ class StorageClientConfigLoader:
 
         init_params = list(inspect.signature(cls.__init__).parameters)[1:]  # skip 'self'
         options = credentials_provider_dict.get("options", {})
-        if storage_options:
+        if storage_options and class_name != "SPIFFETokenExchangeCredentialsProvider":
             for storage_provider_option in storage_options:
                 if storage_provider_option in init_params and storage_provider_option not in options:
                     options[storage_provider_option] = storage_options[storage_provider_option]

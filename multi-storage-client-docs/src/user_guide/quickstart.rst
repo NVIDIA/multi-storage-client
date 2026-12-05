@@ -100,7 +100,10 @@ Workload identity authentication
 For AIStore workloads using a SPIFFE Workload API, install
 ``multi-storage-client[aistore,spiffe]`` and configure the
 ``SPIFFETokenExchangeCredentials`` credential provider. It fetches a JWT-SVID,
-exchanges it for a service token, and renews the token on demand before expiry.
+exchanges it for a service token, and caches it. Long-running AIStore clients
+require request-time credential refresh
+(`PR #284 <https://github.com/NVIDIA/multi-storage-client/pull/284>`_);
+without it, recreate clients before token expiry.
 Set the exchange endpoint, its SPIFFE audience, and the target service audience
 as shown in :doc:`/references/configuration`. Keep certificate verification enabled.
 
