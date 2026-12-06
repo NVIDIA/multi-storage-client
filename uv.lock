@@ -2476,7 +2476,7 @@ requires-dist = [
     { name = "tqdm", specifier = ">=4.67.1,<5" },
     { name = "tzdata", specifier = ">=2024.2,<2026" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'explorer'", specifier = ">=0.39,<1" },
-    { name = "wcmatch", specifier = ">=11.2,<14" },
+    { name = "wcmatch", specifier = ">=13,<14" },
     { name = "xattr", specifier = ">=1.3.0,<2" },
 ]
 provides-extras = ["observability-otel", "msal", "vault", "cloudfront", "mcp", "explorer", "aistore", "azure-storage-blob", "boto3", "google-cloud-storage", "huggingface", "oci", "parquet", "fsspec", "hydra-core", "numpy", "ray", "torch"]
