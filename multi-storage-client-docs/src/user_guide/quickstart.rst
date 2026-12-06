@@ -99,10 +99,26 @@ Refreshing AIStore credentials
 
 The Python AIStore provider supports expiring bearer credentials from custom
 credential providers. When the initial credentials include an ``expiration``,
-it calls ``get_credentials()`` for each HTTP request so the provider can renew
-the token when needed. The AIStore SDK client is reused. Credential refresh
-errors fail the request; credentials without an expiration keep their existing
+it calls ``refresh_credentials()`` before ``get_credentials()`` for each HTTP
+request so the provider can renew the token when needed. The AIStore SDK client
+is reused. Credential refresh errors fail the request; credentials without an expiration keep their existing
 static-token behavior.
+
+Writes with attributes and symlink creation use separate content and metadata
+requests. A refresh failure on the metadata request can leave uploaded content
+without the requested attributes, or a zero-byte object without its
+``msc-symlink-target`` marker. A raised ``RuntimeError`` does not imply rollback.
+
+After credentials recover, acquire an application-level lock respected by all
+writers to that key, or stop those writers, before inspecting or repairing it.
+Use the AIStore SDK object's ``head()`` to inspect custom metadata and size, and
+compare its checksum or downloaded content with the intended write. For a
+symlink, also check ``msc-symlink-target`` against the intended relative target.
+Retry the original operation only while holding exclusive access and after
+establishing that the object belongs to the failed write. If ownership is
+uncertain or another writer has changed it, leave it untouched and reconcile
+with that writer. MSC's AIStore provider does not support conditional PUT or
+DELETE for this recovery; an ETag check alone cannot prevent a concurrent change.
 
 Dictionary-Based
 ================

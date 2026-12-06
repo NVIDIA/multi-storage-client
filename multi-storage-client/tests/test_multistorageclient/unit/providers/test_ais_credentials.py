@@ -108,3 +108,24 @@ def test_ais_static_credentials_are_not_refetched():
             assert send.call_args.args[0].headers["Authorization"] == "Bearer static"
     source.get_credentials.assert_called_once()
     source.refresh_credentials.assert_not_called()
+
+
+@pytest.mark.parametrize("symlink", [False, True])
+def test_ais_refresh_failure_after_content_write_does_not_roll_back(symlink):
+    source = Mock(spec=CredentialsProvider)
+    source.get_credentials.return_value = credentials("initial")
+    source.refresh_credentials.side_effect = [None, RuntimeError("refresh failed")]
+    provider = AIStoreStorageProvider(endpoint="http://ais.test", skip_verify=False, credentials_provider=source)
+    session = provider.client.bucket("bucket").client.session_manager.session
+    response = Response()
+    response.status_code = 200
+    with patch.object(session, "send", return_value=response) as send:
+        with pytest.raises(RuntimeError, match="Failed to refresh AIStore credentials"):
+            if symlink:
+                provider.make_symlink("bucket/key", "bucket/target")
+            else:
+                provider.put_object("bucket/key", b"content", attributes={"label": "value"})
+        send.assert_called_once()
+        request = send.call_args.args[0]
+        assert request.method == "PUT"
+        assert (request.body or b"") == (b"" if symlink else b"content")
