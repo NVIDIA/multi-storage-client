@@ -13,7 +13,7 @@ from multistorageclient.providers.file_credentials import FileBasedCredentialsPr
 from multistorageclient.types import Credentials, CredentialsProvider
 
 
-def credentials(token: str, expiration: str | None = "2099-01-01T00:00:00+00:00") -> Credentials:
+def credentials(token: str | None, expiration: str | None = "2099-01-01T00:00:00+00:00") -> Credentials:
     return Credentials(access_key="", secret_key="", token=token, expiration=expiration)
 
 
@@ -129,3 +129,16 @@ def test_ais_refresh_failure_after_content_write_does_not_roll_back(symlink):
         request = send.call_args.args[0]
         assert request.method == "PUT"
         assert (request.body or b"") == (b"" if symlink else b"content")
+
+
+@pytest.mark.parametrize("token", [None, ""])
+def test_ais_rejects_missing_refreshed_token(token):
+    source = Mock(spec=CredentialsProvider)
+    source.get_credentials.return_value = credentials("initial")
+    provider = AIStoreStorageProvider(endpoint="https://ais.test", skip_verify=False, credentials_provider=source)
+    source.get_credentials.return_value = credentials(token)
+    session = provider.client.bucket("bucket").client.session_manager.session
+    with patch.object(session, "send") as send:
+        with pytest.raises(RuntimeError, match="Failed to refresh AIStore credentials"):
+            provider.get_object("bucket/key")
+        send.assert_not_called()

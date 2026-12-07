@@ -63,6 +63,8 @@ class _RefreshingAISAuth(AuthBase):
         try:
             self._credentials_provider.refresh_credentials()
             token = self._credentials_provider.get_credentials().token
+            if not token:
+                raise ValueError("AIStore bearer token is missing")
         except Exception as error:
             raise RuntimeError("Failed to refresh AIStore credentials") from error
         request.headers["Authorization"] = f"Bearer {token}"
