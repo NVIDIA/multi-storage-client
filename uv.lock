@@ -2268,7 +2268,7 @@ wheels = [
 
 [[package]]
 name = "multi-storage-client"
-version = "1.6.0"
+version = "1.7.0"
 source = { editable = "multi-storage-client" }
 dependencies = [
     { name = "filelock" },
