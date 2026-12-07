@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from types import SimpleNamespace
 from typing import Any, ClassVar, cast
 from unittest.mock import patch
 
@@ -20,7 +21,7 @@ import pytest
 
 from multistorageclient import StorageClient, StorageClientConfig
 from multistorageclient.providers.gcs import GoogleStorageProvider
-from multistorageclient.retry import batch_retry, retry
+from multistorageclient.retry import GATE_POLL_INTERVAL, RetryGate, batch_retry, retry, use_retry_gate
 from multistorageclient.types import BatchTransferError, BatchTransferFailure, Range, RetryableError, StorageProvider
 
 
@@ -487,3 +488,99 @@ def test_batch_retry_remaps_failures_without_retry_config():
         BatchOperation().run([0, 1, 2])
 
     assert [failure.index for failure in exc_info.value.failures] == [1]
+
+
+OTHER_BATCH = 7
+
+
+def _retryable_batch_error() -> BatchTransferError:
+    return BatchTransferError(
+        [
+            BatchTransferFailure(
+                index=0,
+                source_path="source-a",
+                destination_path="destination-a",
+                error=RetryableError("rate limited"),
+            )
+        ]
+    )
+
+
+class GatedBatchOperation:
+    def __init__(self, attempts: int, outcomes: list[Any]):
+        self._retry_config: SimpleNamespace | None = SimpleNamespace(attempts=attempts, delay=0, backoff_multiplier=1)
+        self.outcomes = outcomes
+        self.calls = 0
+
+    @batch_retry(operation_name="batch_operation")
+    def run(self, indices: list[int]) -> Any:
+        outcome = self.outcomes[self.calls]
+        self.calls += 1
+        if callable(outcome):
+            outcome = outcome()
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+def test_batch_retry_waits_while_another_batch_holds_the_gate():
+    gate = RetryGate()
+    gate.claim(OTHER_BATCH)
+    operation = GatedBatchOperation(attempts=1, outcomes=["done"])
+
+    with (
+        patch("multistorageclient.retry.time.sleep", side_effect=lambda _: gate.release(OTHER_BATCH)) as sleep,
+        use_retry_gate(gate),
+    ):
+        assert operation.run([0]) == "done"
+
+    sleep.assert_called_once_with(GATE_POLL_INTERVAL)
+    assert operation.calls == 1
+
+
+def test_batch_retry_failure_while_another_batch_retries_does_not_use_an_attempt():
+    gate = RetryGate()
+
+    def other_batch_claims_then_fails() -> Exception:
+        gate.claim(OTHER_BATCH)
+        return _retryable_batch_error()
+
+    operation = GatedBatchOperation(attempts=1, outcomes=[other_batch_claims_then_fails, "done"])
+
+    with (
+        patch("multistorageclient.retry.time.sleep", side_effect=lambda _: gate.release(OTHER_BATCH)),
+        use_retry_gate(gate),
+    ):
+        assert operation.run([0]) == "done"
+
+    assert operation.calls == 2
+
+
+def test_batch_retry_holds_the_gate_while_retrying_and_releases_it():
+    gate = RetryGate()
+    operation = GatedBatchOperation(attempts=2, outcomes=[_retryable_batch_error(), _retryable_batch_error()])
+
+    def other_batch_is_blocked(_: float) -> None:
+        assert gate.held_by_other(OTHER_BATCH)
+
+    with (
+        patch("multistorageclient.retry.time.sleep", side_effect=other_batch_is_blocked) as sleep,
+        use_retry_gate(gate),
+        pytest.raises(BatchTransferError),
+    ):
+        operation.run([0])
+
+    assert operation.calls == 2
+    sleep.assert_called_once()
+    assert not gate.held_by_other(OTHER_BATCH)
+    assert gate.claim(OTHER_BATCH)
+
+
+def test_batch_retry_without_retry_config_ignores_the_gate():
+    gate = RetryGate()
+    gate.claim(OTHER_BATCH)
+    operation = GatedBatchOperation(attempts=1, outcomes=["done"])
+    operation._retry_config = None
+
+    with use_retry_gate(gate):
+        assert operation.run([0]) == "done"

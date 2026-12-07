@@ -31,6 +31,7 @@ from uuid import uuid4
 
 import xattr
 
+from ..retry import RetryGateLike, use_retry_gate
 from ..types import BatchTransferCallback, ObjectMetadata
 from ..utils import _invoke_batch_transfer, _transfer_notification, safe_makedirs
 from .metadata_proxy import QueueBackedMetadataProvider
@@ -713,6 +714,7 @@ def sync_worker_process(
     shutdown_event: EventLike,
     temp_dir: str | None = None,
     track_transfers: bool = False,
+    retry_gate: RetryGateLike | None = None,
 ):
     """Worker process that handles file synchronization operations.
 
@@ -727,7 +729,9 @@ def sync_worker_process(
     overhead. A STOP sentinel is re-enqueued so sibling threads can also exit.
     Local worker processes stage remote-to-remote transfers under the parent-owned
     *temp_dir* so the parent can clean up after terminating them. In-process
-    worker threads manage their own per-batch staging directories.
+    worker threads manage their own per-batch staging directories. Batch
+    transfers in every worker thread share *retry_gate*, so that while the
+    source or target keeps failing, one batch retries and the others wait.
     """
     worker_id = f"process-{os.getpid()}"
     progress = (
@@ -754,19 +758,20 @@ def sync_worker_process(
         )
 
         def _worker_loop(thread_id: str) -> None:
-            while not shutdown_event.is_set():
-                batch = file_queue.get()
+            with use_retry_gate(retry_gate):
+                while not shutdown_event.is_set():
+                    batch = file_queue.get()
 
-                if batch.operation == OperationType.STOP:
-                    file_queue.put(batch)
-                    break
+                    if batch.operation == OperationType.STOP:
+                        file_queue.put(batch)
+                        break
 
-                if batch.operation == OperationType.DELETE:
-                    handler.process_delete_batch(thread_id, batch)
-                elif batch.operation == OperationType.ADD:
-                    handler.process_add_batch(thread_id, batch)
-                elif batch.operation == OperationType.SYMLINK:
-                    handler.process_symlink_batch(thread_id, batch)
+                    if batch.operation == OperationType.DELETE:
+                        handler.process_delete_batch(thread_id, batch)
+                    elif batch.operation == OperationType.ADD:
+                        handler.process_add_batch(thread_id, batch)
+                    elif batch.operation == OperationType.SYMLINK:
+                        handler.process_symlink_batch(thread_id, batch)
 
         if progress is not None:
             progress.start()

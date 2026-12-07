@@ -931,6 +931,8 @@ MSC will retry on errors classified as ``RetryableError`` (see :py:class:`multis
 
 For batch APIs such as ``StorageClient.upload_files`` and ``StorageClient.download_files``, MSC preserves the storage provider batch operation. If the provider reports item-level failures, MSC retries only the failed items instead of repeating the entire batch.
 
+During ``msc sync`` and ``StorageClient.sync_from``, batch transfers in every worker thread and process share one retry gate. When a batch fails with a retryable error, for example because the source is rate limiting, it claims the gate and keeps retrying with the backoff below. Other batches wait before their next attempt, and a failure while another batch holds the gate doesn't use up one of their attempts. They continue once the retrying batch succeeds or gives up. Retryable failures stop the sync only when the batch holding the gate runs out of attempts.
+
 Options: See parameters in :py:class:`multistorageclient.types.RetryConfig`.
 
 The retry strategy uses exponential backoff: the delay is multiplied by the backoff multiplier raised to the power of the attempt number for each subsequent attempt, and a random jitter of 0 to 1 second is added to the delay.

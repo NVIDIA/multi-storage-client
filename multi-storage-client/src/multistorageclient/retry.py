@@ -14,16 +14,91 @@
 # limitations under the License.
 
 import logging
+import multiprocessing
 import random
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import wraps
-from typing import Any
+from typing import Any, Protocol
 
 from .types import BatchTransferError, BatchTransferFailure, RetryableError
 
 logger = logging.getLogger(__name__)
+
+#: Seconds between checks while a batch waits for another batch's retries to finish.
+GATE_POLL_INTERVAL = 1.0
+
+
+class RetryGateLike(Protocol):
+    """
+    A gate shared by batch transfers so that only one of them retries at a time.
+
+    Tokens are positive integers that identify one batch call.
+    """
+
+    def claim(self, token: int) -> bool:
+        """Become the batch that retries, if no other batch is. Return whether ``token`` holds the gate."""
+        ...
+
+    def release(self, token: int) -> None:
+        """Let other batches continue, if ``token`` holds the gate."""
+        ...
+
+    def held_by_other(self, token: int) -> bool:
+        """Return whether a batch other than ``token`` holds the gate."""
+        ...
+
+
+class RetryGate:
+    """
+    A :py:class:`RetryGateLike` shared by threads and by processes started with the same multiprocessing context.
+
+    When batch transfers that share a gate start failing with retryable errors, for example because the source is
+    rate limiting, the first failing batch claims the gate and keeps retrying with its normal backoff. Other batches
+    wait before their next attempt instead of using up their own attempts, and continue once the retrying batch
+    succeeds or gives up.
+    """
+
+    def __init__(self, context: Any = None):
+        """
+        :param context: Multiprocessing context used to create the shared value. Defaults to the ``spawn`` context.
+        """
+        self._holder = (context or multiprocessing.get_context("spawn")).Value("q", 0)
+
+    def claim(self, token: int) -> bool:
+        with self._holder.get_lock():
+            if self._holder.value == 0:
+                self._holder.value = token
+            return self._holder.value == token
+
+    def release(self, token: int) -> None:
+        with self._holder.get_lock():
+            if self._holder.value == token:
+                self._holder.value = 0
+
+    def held_by_other(self, token: int) -> bool:
+        holder = self._holder.value
+        return holder not in (0, token)
+
+
+_retry_gate: ContextVar[RetryGateLike | None] = ContextVar("multistorageclient_retry_gate", default=None)
+
+
+@contextmanager
+def use_retry_gate(gate: RetryGateLike | None) -> Iterator[None]:
+    """
+    Make batch transfers in the current context share ``gate``.
+
+    :param gate: The gate to share, or ``None`` for independent retries.
+    """
+    reset_token = _retry_gate.set(gate)
+    try:
+        yield
+    finally:
+        _retry_gate.reset(reset_token)
 
 
 @dataclass
@@ -55,37 +130,62 @@ def _run_with_retry(
     retry_config: Any,
     call: Callable[[], Any],
     classify_error: Callable[[Exception], _RetryDecision],
+    gate: RetryGateLike | None = None,
 ) -> Any:
     """
     Run an operation with the common MSC retry loop.
+
+    With a gate, a retryable failure claims the gate before it counts as an attempt. A failure while another
+    operation holds the gate doesn't count; the operation waits for the gate and tries again.
 
     :param operation_name: Name used in retry log messages.
     :param retry_config: Retry configuration. If ``None``, the operation is called once.
     :param call: Callable that performs one operation attempt.
     :param classify_error: Callable that maps a raised exception to a retry decision.
+    :param gate: Optional gate shared with other operations so that only one of them retries at a time.
     :return: The value returned by ``call``.
     :raises Exception: The final classified exception when the operation is not retryable or attempts are exhausted.
     """
     attempts = retry_config.attempts if retry_config is not None else 1
-    for attempt in range(attempts):
-        try:
-            return call()
-        except Exception as e:
-            decision = classify_error(e)
-            if not decision.retryable:
-                if decision.log_non_retryable:
-                    logger.error("Non-retryable error occurred for %s: %s", operation_name, decision.error)
-                raise decision.error
+    if retry_config is None:
+        gate = None
+    token = random.getrandbits(62) + 1 if gate is not None else 0
+    attempt = 0
+    try:
+        while True:
+            if gate is not None:
+                while gate.held_by_other(token):
+                    time.sleep(GATE_POLL_INTERVAL)
+            try:
+                return call()
+            except Exception as e:
+                decision = classify_error(e)
+                if not decision.retryable:
+                    if decision.log_non_retryable:
+                        logger.error("Non-retryable error occurred for %s: %s", operation_name, decision.error)
+                    raise decision.error
 
-            if retry_config is None:
-                raise decision.error
+                if retry_config is None:
+                    raise decision.error
 
-            logger.warning("Attempt %d failed for %s: %s", attempt + 1, operation_name, decision.message)
-            if attempt < attempts - 1:
-                sleep_before_retry(retry_config, attempt)
-            else:
-                logger.error("All retry attempts failed for %s", operation_name)
-                raise decision.error
+                if gate is not None and not gate.claim(token):
+                    logger.info(
+                        "Attempt failed for %s while another transfer is retrying, waiting for it: %s",
+                        operation_name,
+                        decision.message,
+                    )
+                    continue
+
+                logger.warning("Attempt %d failed for %s: %s", attempt + 1, operation_name, decision.message)
+                attempt += 1
+                if attempt < attempts:
+                    sleep_before_retry(retry_config, attempt - 1)
+                else:
+                    logger.error("All retry attempts failed for %s", operation_name)
+                    raise decision.error
+    finally:
+        if gate is not None:
+            gate.release(token)
 
 
 def retry(func: Callable) -> Callable:
@@ -133,7 +233,8 @@ def batch_retry(func: Callable | None = None, *, operation_name: str | None = No
 
     The decorated method must accept an ``indices`` argument that identifies the
     original item indices to attempt. On retry, only indices associated with
-    retryable item failures are attempted again.
+    retryable item failures are attempted again. Inside :py:func:`use_retry_gate`,
+    batches that share the gate take turns retrying.
 
     :param func: Decorated batch method when used as ``@batch_retry``.
     :param operation_name: Optional operation name to use in retry log messages.
@@ -182,6 +283,7 @@ def batch_retry(func: Callable | None = None, *, operation_name: str | None = No
                 retry_config=retry_config,
                 call=_call_batch,
                 classify_error=_classify_error,
+                gate=_retry_gate.get(),
             )
 
         return wrapper

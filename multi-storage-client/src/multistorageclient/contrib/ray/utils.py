@@ -214,3 +214,44 @@ class SharedEvent:
         ray.get(self._actor.clear.remote())
         self._local_state = False
         self._last_check = 0.0
+
+
+@ray.remote
+class _RetryGateActor:
+    """
+    Internal Ray actor that holds the token of the batch transfer that is retrying.
+    """
+
+    def __init__(self):
+        self._holder = 0
+
+    def claim(self, token: int) -> bool:
+        if self._holder == 0:
+            self._holder = token
+        return self._holder == token
+
+    def release(self, token: int) -> None:
+        if self._holder == token:
+            self._holder = 0
+
+    def holder(self) -> int:
+        return self._holder
+
+
+class SharedRetryGate:
+    """
+    A :py:class:`multistorageclient.retry.RetryGateLike` shared across Ray workers in a cluster.
+    """
+
+    def __init__(self):
+        self._actor = _RetryGateActor.remote()
+
+    def claim(self, token: int) -> bool:
+        return ray.get(self._actor.claim.remote(token))
+
+    def release(self, token: int) -> None:
+        ray.get(self._actor.release.remote(token))
+
+    def held_by_other(self, token: int) -> bool:
+        holder = ray.get(self._actor.holder.remote())
+        return holder not in (0, token)
