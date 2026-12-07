@@ -13,11 +13,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
 from huggingface_hub.errors import EntryNotFoundError, RepositoryNotFoundError, RevisionNotFoundError
 from huggingface_hub.hf_api import RepoFile
+from huggingface_hub.utils import httpx
 
 from multistorageclient.providers.huggingface import HuggingFaceStorageProvider
 
@@ -78,13 +80,14 @@ def test_list_missing_directory_returns_empty(hf_provider):
 
 
 @pytest.mark.parametrize(
-    "error",
-    [RepositoryNotFoundError("no such repository"), RevisionNotFoundError("no such revision")],
+    "error_type",
+    [RepositoryNotFoundError, RevisionNotFoundError],
     ids=["repository", "revision"],
 )
-def test_list_missing_repository_or_revision_raises(hf_provider, error):
+def test_list_missing_repository_or_revision_raises(hf_provider, error_type):
     """A misspelled repository or revision must surface as an error, not as an empty listing."""
-    hf_provider._hf_client.list_repo_tree.side_effect = _raising_tree(error)
+    response = httpx.Response(404, request=httpx.Request("GET", "https://huggingface.co/api/models/org/repo"))
+    hf_provider._hf_client.list_repo_tree.side_effect = _raising_tree(error_type("not found", response=response))
 
     with pytest.raises(FileNotFoundError):
         list(hf_provider.list_objects("data/"))
@@ -94,3 +97,19 @@ def test_list_returns_files(hf_provider):
     hf_provider._hf_client.list_repo_tree.return_value = [_file("data/a.bin"), _file("data/b.bin")]
 
     assert [obj.key for obj in hf_provider.list_objects("data/")] == ["data/a.bin", "data/b.bin"]
+
+
+def test_paths_info_uses_hub_http_transport(hf_provider):
+    def handle(request):
+        assert json.loads(request.content) == {"paths": ["data/a.bin"], "expand": True}
+        assert request.extensions["timeout"]["connect"] == 10
+        assert request.extensions["timeout"]["read"] == 60
+        return httpx.Response(200, json=[_paths_info_entry("data/a.bin")])
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(handle)) as client,
+        patch("multistorageclient.providers.huggingface.get_session", return_value=client),
+    ):
+        items = hf_provider._get_paths_info(["data/a.bin"], "0123abc")
+
+    assert items["data/a.bin"].path == "data/a.bin"

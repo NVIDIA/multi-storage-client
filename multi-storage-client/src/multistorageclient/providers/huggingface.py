@@ -13,7 +13,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import importlib.util
 import io
 import json
 import os
@@ -31,7 +30,11 @@ from huggingface_hub.errors import (
     RevisionNotFoundError,
 )
 from huggingface_hub.hf_api import RepoFile, RepoFolder
-from huggingface_hub.utils import build_hf_headers, hf_raise_for_status  # pyright: ignore[reportPrivateImportUsage]
+from huggingface_hub.utils import (  # pyright: ignore[reportPrivateImportUsage]
+    build_hf_headers,
+    hf_raise_for_status,
+    httpx,
+)
 
 from ..telemetry import Telemetry
 from ..types import (
@@ -53,14 +56,7 @@ PROVIDER = "huggingface"
 # The Hub refuses a paths-info request with more than 2,000 paths or a JSON body over 256,000 bytes.
 PATHS_INFO_MAX_PATHS = 2000
 PATHS_INFO_BODY_BUDGET_BYTES = 240_000
-PATHS_INFO_TIMEOUT_SECONDS = (10, 60)
-
-HF_TRANSFER_UNAVAILABLE_ERROR_MESSAGE = (
-    "Fast transfer using 'hf_transfer' is enabled (HF_HUB_ENABLE_HF_TRANSFER=1) "
-    "but 'hf_transfer' package is not available in your environment. "
-    "Either install hf_transfer with 'pip install hf_transfer' or "
-    "disable it by setting HF_HUB_ENABLE_HF_TRANSFER=0"
-)
+PATHS_INFO_TIMEOUT = httpx.Timeout(60, connect=10)
 
 
 class HuggingFaceCredentialsProvider(CredentialsProvider):
@@ -133,8 +129,6 @@ class HuggingFaceStorageProvider(BaseStorageProvider):
         if not repository_id or "/" not in repository_id:
             raise ValueError(f"Invalid repository_id '{repository_id}'. Expected format: 'username/repo-name'")
 
-        self._validate_hf_transfer_availability()
-
         super().__init__(
             base_path=base_path,
             provider_name=PROVIDER,
@@ -165,19 +159,6 @@ class HuggingFaceStorageProvider(BaseStorageProvider):
             token = creds.token
 
         return HfApi(token=token)
-
-    def _validate_hf_transfer_availability(self) -> None:
-        """
-        Validates that hf_transfer is available if it's enabled via environment variables.
-
-        Raises:
-            ValueError: If hf_transfer is enabled but not available.
-        """
-        # Check if hf_transfer is enabled via environment variable
-        hf_transfer_enabled = os.environ.get("HF_HUB_ENABLE_HF_TRANSFER", "").lower() in ("1", "on", "true", "yes")
-
-        if hf_transfer_enabled and importlib.util.find_spec("hf_transfer") is None:
-            raise ValueError(HF_TRANSFER_UNAVAILABLE_ERROR_MESSAGE)
 
     def _parse_rate_limit_headers(self, response) -> str:
         """
@@ -277,7 +258,7 @@ class HuggingFaceStorageProvider(BaseStorageProvider):
         :param repo_id: The HuggingFace repository ID.
         :param path: The path of the object within the repository.
         :return: The result of the HuggingFace operation.
-        :raises RetryableError: For transient errors that can be retried (429, 503, connection errors).
+        :raises RetryableError: For transient HTTP responses and read-only transport failures.
         :raises FileNotFoundError: When the requested resource is not found.
         :raises RuntimeError: For other non-retryable errors.
         """
@@ -339,7 +320,13 @@ class HuggingFaceStorageProvider(BaseStorageProvider):
                 raise RuntimeError(
                     f"HuggingFace API error during {operation} of {path}: {error}{quota_suffix}"
                 ) from error
-        except (ConnectionError, TimeoutError, OSError) as error:
+        except (httpx.TransportError, ConnectionError, TimeoutError, OSError) as error:
+            if operation not in ("GET", "HEAD", "LIST"):
+                raise RuntimeError(
+                    f"Transport failure during {operation} of {repo_id}/{path}; the operation may already have "
+                    "succeeded. Automatic retry is disabled because the outcome is unknown. "
+                    "Check the repository state before trying again."
+                ) from error
             raise RetryableError(
                 f"Connection error when {operation} object(s) at {repo_id}/{path}, error type: {type(error).__name__}"
             ) from error
@@ -733,7 +720,7 @@ class HuggingFaceStorageProvider(BaseStorageProvider):
             url,
             json={"paths": paths, "expand": True},
             headers=build_hf_headers(token=self._hf_client.token),
-            timeout=PATHS_INFO_TIMEOUT_SECONDS,
+            timeout=PATHS_INFO_TIMEOUT,
         )
         hf_raise_for_status(response)
         return {
