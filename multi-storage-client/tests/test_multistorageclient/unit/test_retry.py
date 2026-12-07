@@ -21,7 +21,14 @@ import pytest
 from multistorageclient import StorageClient, StorageClientConfig
 from multistorageclient.providers.gcs import GoogleStorageProvider
 from multistorageclient.retry import batch_retry, retry
-from multistorageclient.types import BatchTransferError, BatchTransferFailure, Range, RetryableError, StorageProvider
+from multistorageclient.types import (
+    BatchTransferError,
+    BatchTransferFailure,
+    Range,
+    RetryableError,
+    RetryConfig,
+    StorageProvider,
+)
 
 
 class FakeStorageProvider:
@@ -487,3 +494,64 @@ def test_batch_retry_remaps_failures_without_retry_config():
         BatchOperation().run([0, 1, 2])
 
     assert [failure.index for failure in exc_info.value.failures] == [1]
+
+
+class MixedFailureBatchOperation:
+    """Fails items with the error given for them on each call, keyed by original index."""
+
+    def __init__(self, errors_by_call: list[dict[int, Exception]]):
+        self._retry_config = RetryConfig(attempts=3, delay=0)
+        self._errors_by_call = errors_by_call
+        self.calls: list[list[int]] = []
+
+    @batch_retry(operation_name="batch_operation")
+    def run(self, indices: list[int]) -> None:
+        call_index = len(self.calls)
+        self.calls.append(list(indices))
+        errors = self._errors_by_call[call_index] if call_index < len(self._errors_by_call) else {}
+        failures = [
+            BatchTransferFailure(
+                index=position,
+                source_path=f"source-{index}",
+                destination_path=f"destination-{index}",
+                error=errors[index],
+            )
+            for position, index in enumerate(indices)
+            if index in errors
+        ]
+        if failures:
+            raise BatchTransferError(failures)
+
+
+def test_batch_retry_retries_retryable_items_alongside_permanent_failures():
+    operation = MixedFailureBatchOperation(
+        [{0: RetryableError("temporary failure"), 2: RuntimeError("permanent failure")}],
+    )
+
+    with patch("time.sleep"), pytest.raises(BatchTransferError) as exc_info:
+        operation.run([0, 1, 2])
+
+    assert operation.calls == [[0, 1, 2], [0]]
+    assert [failure.index for failure in exc_info.value.failures] == [2]
+    assert isinstance(exc_info.value.failures[0].error, RuntimeError)
+
+
+def test_batch_retry_reports_every_failed_item_when_attempts_run_out():
+    temporary = RetryableError("temporary failure")
+    operation = MixedFailureBatchOperation(
+        [
+            {0: temporary, 1: temporary, 2: RuntimeError("permanent failure")},
+            {0: temporary, 1: FileNotFoundError("missing")},
+            {0: temporary},
+        ],
+    )
+
+    with patch("time.sleep"), pytest.raises(BatchTransferError) as exc_info:
+        operation.run([0, 1, 2])
+
+    assert operation.calls == [[0, 1, 2], [0, 1], [0]]
+    assert [(failure.index, type(failure.error)) for failure in exc_info.value.failures] == [
+        (0, RetryableError),
+        (1, FileNotFoundError),
+        (2, RuntimeError),
+    ]
