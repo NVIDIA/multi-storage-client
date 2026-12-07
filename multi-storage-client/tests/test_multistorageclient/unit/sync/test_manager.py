@@ -30,6 +30,7 @@ from unittest import mock
 import pytest
 
 from multistorageclient.client import StorageClient
+from multistorageclient.retry import RetryGate
 from multistorageclient.sync import SyncManager
 from multistorageclient.sync import manager as manager_module
 from multistorageclient.sync import monitors as monitors_module
@@ -138,7 +139,7 @@ def test_sync_objects_raises_when_worker_processes_exit_unexpectedly(monkeypatch
     target_client = _EmptyStorageClient()
     spawn = get_context("spawn")
     queues = iter([spawn.Queue(maxsize=file_queue_size), spawn.Queue(), spawn.Queue()])
-    context = SimpleNamespace(Queue=lambda: next(queues), Event=spawn.Event, Process=spawn.Process)
+    context = SimpleNamespace(Queue=lambda: next(queues), Event=spawn.Event, Value=spawn.Value, Process=spawn.Process)
     monkeypatch.setattr(manager_module.multiprocessing, "get_context", mock.Mock(return_value=context))
     manager = SyncManager(cast(StorageClient, source_client), "", cast(StorageClient, target_client), "")
 
@@ -179,7 +180,7 @@ def test_sync_objects_reports_consistent_totals_while_the_result_monitor_is_stil
         metadata = ObjectMetadata(key=f"copied{i}", content_length=7, last_modified=datetime.now(UTC))
         result_queue.put((OperationType.ADD, f"copied{i}", metadata))
     queues = iter([spawn.Queue(), result_queue, spawn.Queue()])
-    context = SimpleNamespace(Queue=lambda: next(queues), Event=spawn.Event, Process=spawn.Process)
+    context = SimpleNamespace(Queue=lambda: next(queues), Event=spawn.Event, Value=spawn.Value, Process=spawn.Process)
     monkeypatch.setattr(manager_module.multiprocessing, "get_context", mock.Mock(return_value=context))
     manager = SyncManager(cast(StorageClient, source_client), "", cast(StorageClient, target_client), "")
 
@@ -370,8 +371,8 @@ def test_network_sampling_scope_and_cleanup(monkeypatch, tmp_path, capsys, netwo
         context.Event.return_value = shutdown
 
         def create_process(target, args):
-            assert args[-1] is True
-            leave_partial_file(args[-2])
+            assert args[-2] is True
+            leave_partial_file(args[-3])
             return processes[len(staging_dirs) - 1]
 
         context.Process.side_effect = create_process
@@ -387,7 +388,7 @@ def test_network_sampling_scope_and_cleanup(monkeypatch, tmp_path, capsys, netwo
         monkeypatch.setitem(
             sys.modules,
             "multistorageclient.contrib.ray.utils",
-            SimpleNamespace(SharedQueue=queue.Queue, SharedEvent=threading.Event),
+            SimpleNamespace(SharedQueue=queue.Queue, SharedEvent=threading.Event, SharedRetryGate=RetryGate),
         )
         monkeypatch.setattr(manager_module, "HAVE_RAY", True)
 

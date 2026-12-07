@@ -29,6 +29,7 @@ from multiprocessing.queues import Queue as MultiprocessingQueue
 from typing import TYPE_CHECKING, cast
 
 from ..constants import DEFAULT_SYNC_BATCH_SIZE
+from ..retry import RetryGate, RetryGateLike
 from ..types import DryrunResult, ExecutionMode, SymlinkHandling, SyncError, SyncResult
 from ..utils import NullStorageClient, PatternMatcher, calculate_worker_processes_and_threads
 from .logging import redirect_sync_logging, worker_logging
@@ -188,12 +189,14 @@ class SyncManager:
         num_workers = num_worker_processes * num_worker_threads
 
         # Create the file and result queues.
+        retry_gate: RetryGateLike
         if execution_mode == ExecutionMode.LOCAL:
             if num_worker_processes == 1:
                 file_queue = queue.Queue()
                 result_queue = queue.Queue()
                 error_queue = queue.Queue()
                 shutdown_event = threading.Event()
+                retry_gate = RetryGate()
             else:
                 # Use spawn context to ensure fork-safety with boto3/cloud SDK clients.
                 # Fork can corrupt shared connection pools and transfer manager state.
@@ -207,6 +210,7 @@ class SyncManager:
                 result_queue = ctx.Queue()
                 error_queue = ctx.Queue()
                 shutdown_event = ctx.Event()
+                retry_gate = RetryGate(ctx)
         else:
             if not HAVE_RAY:
                 raise RuntimeError(
@@ -215,12 +219,13 @@ class SyncManager:
                     "Alternatively, use ExecutionMode.LOCAL for single-machine sync operations."
                 )
 
-            from ..contrib.ray.utils import SharedEvent, SharedQueue
+            from ..contrib.ray.utils import SharedEvent, SharedQueue, SharedRetryGate
 
             file_queue = SharedQueue(maxsize=1_000_000)
             result_queue = SharedQueue()
             error_queue = SharedQueue()
             shutdown_event = SharedEvent()
+            retry_gate = SharedRetryGate()
 
         # Create a progress bar to track the progress of the sync operation.
         source_is_posix = self.source_client._is_posix_file_storage_provider()
@@ -310,6 +315,7 @@ class SyncManager:
                                 error_queue,
                                 shutdown_event,
                                 track_transfers=progress.track_transfers,
+                                retry_gate=retry_gate,
                             )
                     else:
                         # Create individual processes using spawn context for fork-safety
@@ -329,6 +335,7 @@ class SyncManager:
                                     shutdown_event,
                                     temp_dir.name,
                                     progress.track_transfers,
+                                    retry_gate,
                                 ),
                             )
                             processes.append(process)
@@ -393,6 +400,7 @@ class SyncManager:
                                 result_queue,
                                 error_queue,
                                 shutdown_event,
+                                retry_gate=retry_gate,
                             )
                             for _ in range(num_worker_processes)
                         ]
