@@ -102,6 +102,7 @@ pub(super) fn read_document(
             "experimental_features",
             "opentelemetry",
             "posix",
+            "sync",
             "include",
         ],
         "",

@@ -10,7 +10,7 @@ providers like S3, Azure Blob Storage, Google Cloud Storage, and others.
 Top-Level
 *********
 
-The top-level configuration schema consists of six main sections:
+The top-level configuration schema consists of seven main sections:
 
 * ``include``
 
@@ -36,6 +36,10 @@ The top-level configuration schema consists of six main sections:
 
   * Configuration for POSIX filesystem mounts.
 
+* ``sync``
+
+  * Configuration for sync operations.
+
 .. code-block:: yaml
    :caption: Top-level schema.
 
@@ -56,6 +60,9 @@ The top-level configuration schema consists of six main sections:
 
    # Optional. POSIX mount configuration
    posix: <posix_config>
+
+   # Optional. Sync configuration
+   sync: <sync_config>
 
 *******************
 Multi-Configuration
@@ -130,7 +137,7 @@ Merge Rules
 * **Profiles**: Combined from all files. Identical profile definitions are allowed (idempotent). Different definitions for the same profile name raise an error.
 * **OpenTelemetry**: Metrics attributes are concatenated. Reader and exporter must be identical across all files or defined in only one file.
 * **Path Mapping**: Entries are merged. Identical entries are allowed. Conflicting entries raise an error.
-* **Cache / POSIX**: Must be identical across all files or defined in only one file.
+* **Cache / POSIX / Sync**: Must be identical across all files or defined in only one file.
 
 *******
 Profile
@@ -1282,6 +1289,48 @@ The following exporter types are provided:
            client_certificate_file: /path/to/client.crt
            client_key_file: /path/to/client.key
            certificate_file: /path/to/ca.crt
+
+****
+Sync
+****
+
+The ``sync`` section configures :py:meth:`multistorageclient.StorageClient.sync_from` and ``msc sync``. A sync reads
+it from the source client's configuration.
+
+Circuit Breaker
+===============
+
+A sync shares one circuit breaker across all its worker threads and processes. While transfers succeed, it does
+nothing. When ``failure_threshold`` transfers in a row fail with retryable errors, such as a storage service
+answering 429 because a rate limit is used up, the breaker opens:
+
+* Every worker pauses. No worker sends a request except one, the probe.
+* After ``break_duration`` seconds, the probe retries its own transfer. Each failed probe doubles the wait before the
+  next one, up to ``max_break_duration``.
+* When a probe succeeds, the breaker closes and every worker resumes.
+* If the breaker stays open longer than ``max_open_duration``, the sync fails.
+
+Failures while the breaker is open don't use a transfer's retry attempts from its profile's ``retry`` settings, so a
+long rate limit window doesn't make a sync fail. Any successful transfer resets the count of failures in a row, so a
+single failing file doesn't open the breaker. Each state change is logged at ``WARNING`` level.
+
+The circuit breaker applies to syncs in the local execution mode. Syncs in the Ray execution mode don't use it.
+
+.. code-block:: yaml
+   :caption: Sync configuration with the default values.
+
+   sync:
+     circuit_breaker:
+       # Optional. Whether syncs use the circuit breaker. Defaults to true.
+       enabled: true
+       # Optional. Retryable failures in a row before the breaker opens. Defaults to 5.
+       failure_threshold: 5
+       # Optional. Seconds before the first probe. Defaults to 10.
+       break_duration: 10
+       # Optional. Longest wait between probes, in seconds. Defaults to 30.
+       max_break_duration: 30
+       # Optional. Seconds the breaker may stay open before the sync fails. Defaults to 900.
+       max_open_duration: 900
 
 ************
 Path Mapping

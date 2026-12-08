@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, cast
 from ..constants import DEFAULT_SYNC_BATCH_SIZE
 from ..types import DryrunResult, ExecutionMode, SymlinkHandling, SyncError, SyncResult
 from ..utils import NullStorageClient, PatternMatcher, calculate_worker_processes_and_threads
+from .circuit_breaker import CircuitBreakerConfig, SyncCircuitBreaker
 from .logging import redirect_sync_logging, worker_logging
 from .monitors import ErrorMonitorThread, ResultMonitorThread
 from .producer import ProducerThread
@@ -187,6 +188,11 @@ class SyncManager:
         )
         num_workers = num_worker_processes * num_worker_threads
 
+        # The source client's config is the one a caller passes in, for example a Hugging Face profile in a DSS import.
+        source_config = getattr(self.source_client, "_config", None)
+        circuit_breaker_config = CircuitBreakerConfig.from_config_dict(getattr(source_config, "_config_dict", None))
+        circuit_breaker = None
+
         # Create the file and result queues.
         if execution_mode == ExecutionMode.LOCAL:
             if num_worker_processes == 1:
@@ -194,6 +200,7 @@ class SyncManager:
                 result_queue = queue.Queue()
                 error_queue = queue.Queue()
                 shutdown_event = threading.Event()
+                circuit_breaker = SyncCircuitBreaker.create(circuit_breaker_config)
             else:
                 # Use spawn context to ensure fork-safety with boto3/cloud SDK clients.
                 # Fork can corrupt shared connection pools and transfer manager state.
@@ -207,6 +214,7 @@ class SyncManager:
                 result_queue = ctx.Queue()
                 error_queue = ctx.Queue()
                 shutdown_event = ctx.Event()
+                circuit_breaker = SyncCircuitBreaker.create(circuit_breaker_config, ctx)
         else:
             if not HAVE_RAY:
                 raise RuntimeError(
@@ -310,6 +318,7 @@ class SyncManager:
                                 error_queue,
                                 shutdown_event,
                                 track_transfers=progress.track_transfers,
+                                circuit_breaker=circuit_breaker,
                             )
                     else:
                         # Create individual processes using spawn context for fork-safety
@@ -329,6 +338,7 @@ class SyncManager:
                                     shutdown_event,
                                     temp_dir.name,
                                     progress.track_transfers,
+                                    circuit_breaker,
                                 ),
                             )
                             processes.append(process)

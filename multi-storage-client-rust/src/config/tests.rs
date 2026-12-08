@@ -642,7 +642,7 @@ fn python_s8k_profiles_keep_s3_options_credentials_and_url_resolution() {
 
 #[test]
 fn deferred_configuration_is_validated_only_when_profiles_are_selected() {
-    for field in ["cache", "opentelemetry", "experimental_features", "posix"] {
+    for field in ["cache", "opentelemetry", "experimental_features", "posix", "sync"] {
         let mut document = json!({"profiles": {"data": profile("bucket")}});
         document[field] = json!({});
         config(&document)

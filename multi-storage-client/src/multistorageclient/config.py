@@ -316,7 +316,7 @@ def _merge_configs(
     - path_mapping: Flat dict merge with idempotent check
     - experimental_features: Flat dict merge with idempotent check
     - opentelemetry: Hybrid merge (attributes concatenate, others idempotent)
-    - cache, posix: Global configs, idempotent if identical, error if different
+    - cache, posix, sync: Global configs, idempotent if identical, error if different
 
     :param base_config: Base configuration dictionary
     :param new_config: New configuration to merge
@@ -369,7 +369,7 @@ def _merge_configs(
         elif key == "opentelemetry":
             result["opentelemetry"] = _merge_opentelemetry(base_value or {}, new_value or {}, base_path, new_path)
 
-        elif key in ("cache", "posix"):
+        elif key in ("cache", "posix", "sync"):
             if base_value != new_value:
                 raise ValueError(f"'{key}' defined differently in {base_path} and {new_path}")
             result[key] = base_value

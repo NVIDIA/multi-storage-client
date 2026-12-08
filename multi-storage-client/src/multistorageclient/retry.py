@@ -13,10 +13,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
+import contextvars
 import logging
 import random
 import time
-from collections.abc import Callable, Sequence
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import wraps
 from typing import Any
@@ -36,6 +39,59 @@ class _RetryDecision:
     error: Exception
     message: str
     log_non_retryable: bool = True
+
+
+class CircuitBreakerScope(ABC):
+    """
+    One thread's view of a circuit breaker that the retry loop consults around each attempt.
+    """
+
+    @abstractmethod
+    def wait_to_send(self) -> None:
+        """
+        Block until the thread may send its next attempt.
+        """
+
+    @abstractmethod
+    def record_failure(self, last_attempt: bool) -> bool:
+        """
+        Record a retryable failure.
+
+        :param last_attempt: Whether the failed attempt was the operation's last, so the breaker should open now
+            rather than let the operation fail.
+        :return: Whether the breaker is open, in which case the failure doesn't use an attempt.
+        """
+
+    @abstractmethod
+    def record_success(self) -> None:
+        """
+        Record a successful attempt.
+        """
+
+    @abstractmethod
+    def release(self) -> None:
+        """
+        Called when the retry loop ends without a success, so the breaker can hand the thread's probe slot to another.
+        """
+
+
+_circuit_breaker_scope: contextvars.ContextVar[CircuitBreakerScope | None] = contextvars.ContextVar(
+    "msc_circuit_breaker_scope", default=None
+)
+
+
+@contextlib.contextmanager
+def use_circuit_breaker(scope: CircuitBreakerScope | None) -> Iterator[None]:
+    """
+    Make retried operations in the current thread consult ``scope``.
+
+    :param scope: The thread's circuit breaker scope, or ``None`` for no circuit breaker.
+    """
+    reset_token = _circuit_breaker_scope.set(scope)
+    try:
+        yield
+    finally:
+        _circuit_breaker_scope.reset(reset_token)
 
 
 def sleep_before_retry(retry_config: Any, attempt: int) -> None:
@@ -64,28 +120,63 @@ def _run_with_retry(
     :param call: Callable that performs one operation attempt.
     :param classify_error: Callable that maps a raised exception to a retry decision.
     :return: The value returned by ``call``.
+
+    When the current thread runs inside :py:func:`use_circuit_breaker`, each attempt waits for the circuit breaker
+    first, and a retryable failure while the breaker is open doesn't use an attempt.
     :raises Exception: The final classified exception when the operation is not retryable or attempts are exhausted.
     """
     attempts = retry_config.attempts if retry_config is not None else 1
-    for attempt in range(attempts):
-        try:
-            return call()
-        except Exception as e:
-            decision = classify_error(e)
-            if not decision.retryable:
-                if decision.log_non_retryable:
-                    logger.error("Non-retryable error occurred for %s: %s", operation_name, decision.error)
-                raise decision.error
+    breaker = _circuit_breaker_scope.get() if retry_config is not None else None
+    attempt = 0
+    opened_breaker = False
+    last_error: Exception | None = None
+    try:
+        while True:
+            if breaker is not None:
+                try:
+                    breaker.wait_to_send()
+                except Exception as wait_error:
+                    # The breaker gives up without an error of its own, so report the failure that kept it open.
+                    if last_error is not None and wait_error.__cause__ is None:
+                        raise wait_error from last_error
+                    raise
+            try:
+                result = call()
+            except Exception as e:
+                decision = classify_error(e)
+                last_error = decision.error
+                if not decision.retryable:
+                    if decision.log_non_retryable:
+                        logger.error("Non-retryable error occurred for %s: %s", operation_name, decision.error)
+                    raise decision.error
 
-            if retry_config is None:
-                raise decision.error
+                if retry_config is None:
+                    raise decision.error
 
-            logger.warning("Attempt %d failed for %s: %s", attempt + 1, operation_name, decision.message)
-            if attempt < attempts - 1:
-                sleep_before_retry(retry_config, attempt)
+                # A last attempt opens the breaker once instead of failing, so an operation fails only after
+                # another full set of attempts or after the breaker gives up.
+                last_attempt = attempt >= attempts - 1 and not opened_breaker
+                if breaker is not None and breaker.record_failure(last_attempt):
+                    opened_breaker = opened_breaker or last_attempt
+                    logger.warning(
+                        "Attempt failed for %s while the circuit breaker is open: %s", operation_name, decision.message
+                    )
+                    continue
+
+                logger.warning("Attempt %d failed for %s: %s", attempt + 1, operation_name, decision.message)
+                if attempt < attempts - 1:
+                    sleep_before_retry(retry_config, attempt)
+                    attempt += 1
+                else:
+                    logger.error("All retry attempts failed for %s", operation_name)
+                    raise decision.error
             else:
-                logger.error("All retry attempts failed for %s", operation_name)
-                raise decision.error
+                if breaker is not None:
+                    breaker.record_success()
+                return result
+    finally:
+        if breaker is not None:
+            breaker.release()
 
 
 def retry(func: Callable) -> Callable:
