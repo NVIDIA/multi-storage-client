@@ -98,6 +98,7 @@ def test_cloud_listing_translates_errors_during_iteration(provider_type, failure
         )
     else:
         provider = AIStoreStorageProvider.__new__(AIStoreStorageProvider)
+        provider._refreshing_auth = None
         provider.client = MagicMock()
         provider.provider = "ais"
         api = provider.client.bucket.return_value.list_objects_iter
