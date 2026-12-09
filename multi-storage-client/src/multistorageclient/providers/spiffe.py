@@ -29,6 +29,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 class SPIFFETokenExchangeCredentialsProvider(CredentialsProvider):
     """Exchange local SPIFFE JWT-SVIDs for refreshable OAuth bearer credentials."""
 
+    _inherit_storage_options = False
+
     def __init__(
         self,
         token_endpoint: str,
