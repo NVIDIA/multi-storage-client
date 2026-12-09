@@ -47,10 +47,29 @@ pub(crate) enum StreamError {
     AmbiguousCompletion(String),
 }
 
+/// Uploads a complete object when the caller only needs acknowledgement.
+pub(crate) async fn put_object(
+    store: &dyn ObjectStore,
+    path: &Path,
+    payload: PutPayload,
+    attributes: Attributes,
+) -> object_store::Result<()> {
+    match store.put_opts(path, payload, attributes.into()).await {
+        // object_store 0.14 parses these private metadata errors only after a successful S3 PUT.
+        Err(object_store::Error::Generic { store: "S3", source })
+            if source.to_string() == "Unable to extract metadata from headers: ETag Header missing from response"
+                && source.source().is_some_and(|e| e.to_string() == "ETag Header missing from response") =>
+        {
+            Ok(())
+        }
+        result => result.map(|_| ()),
+    }
+}
+
 /// Destination of one streamed object.
 #[async_trait]
 pub(crate) trait StreamTarget: Send + Sync + fmt::Debug {
-    async fn put(&self, payload: PutPayload) -> object_store::Result<PutResult>;
+    async fn put(&self, payload: PutPayload) -> object_store::Result<()>;
     async fn start_multipart(&self) -> object_store::Result<Box<dyn MultipartUpload>>;
 }
 
@@ -63,10 +82,8 @@ pub(crate) struct StoreTarget {
 
 #[async_trait]
 impl StreamTarget for StoreTarget {
-    async fn put(&self, payload: PutPayload) -> object_store::Result<PutResult> {
-        self.store
-            .put_opts(&self.path, payload, self.attributes.clone().into())
-            .await
+    async fn put(&self, payload: PutPayload) -> object_store::Result<()> {
+        put_object(self.store.as_ref(), &self.path, payload, self.attributes.clone()).await
     }
 
     async fn start_multipart(&self) -> object_store::Result<Box<dyn MultipartUpload>> {
@@ -476,7 +493,6 @@ impl StreamCore {
                 .target
                 .put(PutPayload::from_bytes(rest))
                 .await
-                .map(|_| ())
                 .map_err(StreamError::from),
             Some(mut writer) => {
                 // The remainder is shorter than a part, so `put` only buffers it.
@@ -716,12 +732,12 @@ mod tests {
 
     #[async_trait]
     impl StreamTarget for TestTarget {
-        async fn put(&self, payload: PutPayload) -> object_store::Result<PutResult> {
+        async fn put(&self, payload: PutPayload) -> object_store::Result<()> {
             self.puts.fetch_add(1, Ordering::SeqCst);
             if self.faults.fail_put {
                 return Err(injected());
             }
-            self.store.put(&self.path, payload).await
+            self.store.put(&self.path, payload).await.map(|_| ())
         }
 
         async fn start_multipart(&self) -> object_store::Result<Box<dyn MultipartUpload>> {

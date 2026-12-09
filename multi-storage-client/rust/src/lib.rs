@@ -132,7 +132,7 @@ impl From<object_store::Error> for StorageError {
     /// This conversion:
     /// 1. Formats the entire error chain for better debugging.
     /// 2. Extracts HTTP status codes for specific error types (NotFound, PermissionDenied, etc.).
-    /// 3. Classifies connection, credential, and missing ETag errors as `RetryExhaustedError`.
+    /// 3. Classifies specific connection and credential errors as `RetryExhaustedError`.
     /// 4. Wraps other errors as generic `ObjectStoreError`.
     fn from(err: object_store::Error) -> Self {
         let error_msg = format_error_chain(&err);
@@ -143,11 +143,10 @@ impl From<object_store::Error> for StorageError {
         if let Some(code) = status_code {
             return StorageError::HttpError(error_msg, Some(code))
         } else {
-            // These failures can be retried by the Python layer.
+            // Errors cannot be classified as retryable
             if error_msg.contains("HTTP error: error sending request") ||
                 error_msg.contains("HTTP error: request or response body error") ||
-                error_msg.contains("Failed to refresh credentials") ||
-                error_msg.contains("ETag Header missing from response") {
+                error_msg.contains("Failed to refresh credentials") {
                 return StorageError::RetryExhaustedError(error_msg)
             }
 
@@ -674,8 +673,7 @@ impl RustClient {
         let attributes = upload_attributes(attributes)?;
 
         future_into_py(py, async move {
-            store
-                .put_opts(&path, payload, attributes.into())
+            upload::put_object(store.as_ref(), &path, payload, attributes)
                 .await
                 .map_err(StorageError::from)?;
             Ok(bytes_written)
@@ -759,8 +757,7 @@ impl RustClient {
         future_into_py(py, async move {
             let data = fs::read(local_path).await.map_err(StorageError::from)?;
             let bytes_uploaded = data.len() as u64;
-            store
-                .put_opts(&remote_path, data.into(), attributes.into())
+            upload::put_object(store.as_ref(), &remote_path, data.into(), attributes)
                 .await
                 .map_err(StorageError::from)?;
             Ok(bytes_uploaded)
@@ -853,8 +850,7 @@ impl RustClient {
         future_into_py(py, async move {
             if data_bytes.len() <= chunksize {
                 let payload = PutPayload::from_bytes(data_bytes);
-                store
-                    .put_opts(&remote_path, payload, attributes.into())
+                upload::put_object(store.as_ref(), &remote_path, payload, attributes)
                     .await
                     .map_err(StorageError::from)?;
                 return Ok(bytes_uploaded);
@@ -1438,28 +1434,6 @@ mod tests {
             }
             _ => panic!("Expected RetryExhaustedError for HTTP error pattern"),
         }
-    }
-
-    #[test]
-    fn test_missing_etag_is_retryable() {
-        let error = object_store::Error::Generic {
-            store: "S3",
-            source: Box::new(io::Error::other("ETag Header missing from response")),
-        };
-        let expected = format_error_chain(&error);
-        assert!(matches!(
-            StorageError::from(error),
-            StorageError::RetryExhaustedError(message) if message == expected
-        ));
-
-        let error = object_store::Error::Generic {
-            store: "S3",
-            source: Box::new(io::Error::other("ETag Header invalid")),
-        };
-        assert!(matches!(
-            StorageError::from(error),
-            StorageError::ObjectStoreError(_)
-        ));
     }
 
     #[test]
