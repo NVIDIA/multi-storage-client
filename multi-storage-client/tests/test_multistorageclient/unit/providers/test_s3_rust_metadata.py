@@ -13,11 +13,13 @@ from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
+from botocore.loaders import Loader
+from botocore.session import Session as BotocoreSession
 
 from multistorageclient import StorageClient, StorageClientConfig
 from multistorageclient.providers.ais import StaticAISCredentialProvider
 from multistorageclient.providers.ais_s3 import AIStoreS3StorageProvider
-from multistorageclient.providers.s3 import S3StorageProvider, StaticS3CredentialsProvider
+from multistorageclient.providers.s3 import S3StorageProvider, StaticS3CredentialsProvider, create_boto3_session
 from multistorageclient.types import AWARE_DATETIME_MIN, RetryableError
 
 LEGACY_KEYS = ("a//b", "logs/./x", "a/../b", "a/\x01/b")
@@ -302,6 +304,47 @@ def test_directory_probe_falls_back_for_unsupported_child_prefix(provider, path)
     assert provider.get_object_metadata(path).type == "directory"
     assert MetadataHandler.requests.count(("LIST", path)) == 2
     assert provider._boto3_client is not None
+
+
+@pytest.fixture
+def aws_user_model_path(monkeypatch, tmp_path):
+    model_path = tmp_path / "models"
+    monkeypatch.setattr(Loader, "CUSTOMER_DATA_PATH", str(model_path))
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "config"))
+    monkeypatch.delenv("AWS_DATA_PATH", raising=False)
+    return model_path
+
+
+def test_s3_sessions_share_shapes_but_isolate_http_metadata(aws_user_model_path):
+    first = BotocoreSession()
+    second = BotocoreSession()
+    create_boto3_session(first)
+    create_boto3_session(second)
+
+    first_model = first.get_service_data("s3")
+    second_model = second.get_service_data("s3")
+    assert first_model["shapes"] is second_model["shapes"]
+
+    first_http = first_model["operations"]["GetObject"]["http"]
+    second_http = second_model["operations"]["GetObject"]["http"]
+    assert first_http == second_http
+    first_http["requestUri"] = "/changed"
+    assert second_http["requestUri"] != "/changed"
+    assert first.get_service_data("s3")["operations"]["GetObject"]["http"] == second_http
+
+
+def test_new_s3_session_loads_repaired_user_endpoint_model(aws_user_model_path):
+    aws_user_model_path.mkdir()
+    endpoints = aws_user_model_path / "endpoints.json"
+    endpoints.write_text("{}")
+
+    first = create_boto3_session(BotocoreSession())
+    with pytest.raises(ValueError, match="Missing.*partitions"):
+        first.get_available_partitions()
+
+    endpoints.write_text('{"partitions": [{"partition": "test-partition"}]}')
+    second = create_boto3_session(BotocoreSession())
+    assert second.get_available_partitions() == ["test-partition"]
 
 
 def test_rust_reads_do_not_create_boto3_client():

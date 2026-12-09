@@ -20,7 +20,7 @@ import os
 import tempfile
 import threading
 from collections.abc import Callable, Iterator
-from typing import IO, Any, TypeVar
+from typing import IO, Any, ClassVar, TypeVar
 
 import boto3
 import botocore
@@ -28,7 +28,8 @@ from boto3.exceptions import S3UploadFailedError
 from boto3.s3.transfer import TransferConfig
 from botocore.credentials import RefreshableCredentials
 from botocore.exceptions import ClientError, IncompleteReadError, ReadTimeoutError, ResponseStreamingError
-from botocore.session import get_session
+from botocore.loaders import Loader
+from botocore.session import Session as BotocoreSession
 from dateutil.parser import parse as dateutil_parse
 
 from multistorageclient_rust import RustClient, RustClientError, RustRetryableError
@@ -79,6 +80,64 @@ EXPRESS_ONEZONE_STORAGE_CLASS = "EXPRESS_ONEZONE"
 
 # Source: https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html
 SUPPORTED_CHECKSUM_ALGORITHMS = frozenset({"CRC32", "CRC32C", "SHA1", "SHA256", "CRC64NVME"})
+
+
+class SharedModelLoader(Loader):
+    """Reuse botocore models across Sessions with the same search paths."""
+
+    _lock = threading.RLock()
+    _loaders: ClassVar[dict[tuple[str, ...], "SharedModelLoader"]] = {}
+
+    @classmethod
+    def _for_search_paths(cls, paths: tuple[str, ...]) -> "SharedModelLoader":
+        with cls._lock:
+            loader = cls._loaders.get(paths)
+            if loader is None:
+                loader = cls(extra_search_paths=list(paths), include_default_search_paths=False)
+                cls._loaders[paths] = loader
+            return loader
+
+    @classmethod
+    def _reset_lock_after_fork(cls) -> None:
+        cls._lock = threading.RLock()
+
+    def load_service_model(self, service_name: str, type_name: str, api_version: str | None = None) -> Any:
+        """Load a service model and its extras under the cache lock."""
+        with self._lock:
+            model = super().load_service_model(service_name, type_name, api_version)
+        if service_name == "s3" and type_name == "service-2":
+            # Botocore updates the HTTP metadata while building S3 requests.
+            operations = {
+                name: {**operation, "http": operation["http"].copy()} for name, operation in model["operations"].items()
+            }
+            return {**model, "operations": operations}
+        return model
+
+    def load_data_with_path(self, name: str) -> tuple[Any, str]:
+        """Load model data and return its source path under the cache lock."""
+        with self._lock:
+            return super().load_data_with_path(name)
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=SharedModelLoader._reset_lock_after_fork)
+
+
+def create_boto3_session(session: BotocoreSession) -> boto3.Session:
+    """
+    Wrap a botocore Session and share its client model loader for default search paths.
+
+    Sessions with custom model paths or models in the AWS user directory retain their own loader.
+
+    :param session: The botocore Session with the caller's profile and credentials.
+    :return: A boto3 Session wrapping the supplied Session.
+    """
+    boto_session = boto3.Session(botocore_session=session)
+    if session.get_config_variable("data_path") is None and not os.path.isdir(Loader.CUSTOMER_DATA_PATH):
+        # boto3 appends its data path during construction, before we share the client loader.
+        paths = tuple(session.get_component("data_loader").search_paths)
+        session.register_component("data_loader", SharedModelLoader._for_search_paths(paths))
+    return boto_session
 
 
 class StaticS3CredentialsProvider(CredentialsProvider):
@@ -416,12 +475,9 @@ class S3StorageProvider(BaseStorageProvider):
                     metadata=creds, refresh_using=self._fetch_credentials, method="custom-refresh"
                 )
 
-                botocore_session = get_session()
+                botocore_session = BotocoreSession()
                 botocore_session._credentials = refreshable_credentials
-
-                boto3_session = boto3.Session(botocore_session=botocore_session)
-
-                return boto3_session.client("s3", **options)
+                return create_boto3_session(botocore_session).client("s3", **options)
             else:
                 # Add static credentials to the options dictionary
                 options["aws_access_key_id"] = creds["access_key"]
@@ -430,7 +486,7 @@ class S3StorageProvider(BaseStorageProvider):
                     options["aws_session_token"] = creds["token"]
 
         # Fallback to standard credential chain.
-        session = boto3.Session(profile_name=self._profile_name)
+        session = create_boto3_session(BotocoreSession(profile=self._profile_name))
         return session.client("s3", **options)
 
     def _create_rust_client(self, rust_client_options: dict[str, Any] | None = None):
