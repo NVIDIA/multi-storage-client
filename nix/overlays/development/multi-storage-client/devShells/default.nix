@@ -26,7 +26,6 @@
   nodejs,
   openbao,
   openssl,
-  pnpm,
   pyright,
   python311,
   pythonInterpreter ? python311,
@@ -69,8 +68,6 @@ mkShell {
     treefmt
     # Node.js.
     nodejs
-    # pnpm.
-    pnpm
     # Python.
     #
     # mkShell effectively requires us to only have 1 Python interpreter per shell.

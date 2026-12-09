@@ -18,7 +18,10 @@ missing-file probes also use Rust. Ordinary listings, copies, deletes, and other
 Python fallback operations, including large downloads into file-like objects, can still
 initialize boto3. The first such operation pays the client initialization cost;
 subsequent operations reuse that client. S3 providers without Rust enabled still
-initialize boto3 immediately.
+initialize boto3 immediately. S3 providers using only SDK-supplied models share
+boto3 model data within a process. Profiles using custom model search paths or
+the ``~/.aws/models`` directory keep a separate loader. Each provider keeps its
+own boto3 client and credentials.
 
 When a profile explicitly sets ``verify``, object metadata and directory checks
 continue using boto3 to preserve that verification policy. Metadata lookups for
