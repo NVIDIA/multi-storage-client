@@ -7,11 +7,11 @@ import threading
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from logging.handlers import QueueHandler
-from typing import cast
+from typing import Any, cast
 
 from tqdm.contrib.logging import logging_redirect_tqdm
 
-from .types import OperationType, QueueLike
+from .types import OperationType, QueueLike, ResultMessage
 
 _redirect_lock = threading.RLock()
 _redirect_users = 0
@@ -59,15 +59,15 @@ def redirect_sync_logging(enabled: bool = True) -> Iterator[None]:
 
 class _ResultQueueHandler(QueueHandler):
     def enqueue(self, record: logging.LogRecord) -> None:
-        cast(QueueLike, self.queue).put((OperationType.LOG, None, record))
+        cast(QueueLike[ResultMessage], self.queue).put((OperationType.LOG, None, record))
 
 
 @contextmanager
-def worker_logging(result_queue: QueueLike) -> Iterator[None]:
+def worker_logging(result_queue: QueueLike[ResultMessage]) -> Iterator[None]:
     """Send spawned workers' MSC logs to the process that owns the progress display."""
     loggers = _msc_loggers()
     original = [(logger, logger.handlers, logger.propagate) for logger in loggers]
-    handler = _ResultQueueHandler(result_queue)
+    handler = _ResultQueueHandler(cast(Any, result_queue))
     try:
         for logger in loggers:
             logger.handlers = []

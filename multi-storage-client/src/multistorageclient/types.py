@@ -21,7 +21,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from enum import Enum
-from typing import IO, Any, Literal, NamedTuple, Protocol
+from typing import IO, Any, Literal, NamedTuple, Protocol, Self
 
 from dateutil.parser import parse as dateutil_parser
 
@@ -199,8 +199,8 @@ class ObjectMetadata:
         except KeyError as e:
             raise ValueError("Missing required field.") from e
 
-    def replace(self, **changes: Any) -> ObjectMetadata:
-        """Return a shallow copy of this object with the given fields overridden."""
+    def replace(self, **changes: Any) -> Self:
+        """Return a shallow copy with the given fields overridden, preserving the concrete metadata type."""
         return replace(self, **changes)
 
     def to_dict(self) -> dict:

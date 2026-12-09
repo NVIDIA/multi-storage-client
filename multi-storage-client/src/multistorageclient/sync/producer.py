@@ -25,7 +25,7 @@ from ..constants import DEFAULT_SYNC_BATCH_SIZE
 from ..types import ObjectMetadata, SymlinkHandling
 from ..utils import NullStorageClient, PatternMatcher
 from .progress_bar import ProgressBar
-from .types import EventLike, OperationBatch, OperationType, QueueLike
+from .types import BatchOperation, EventLike, OperationBatch, OperationType, QueueLike
 
 if TYPE_CHECKING:
     from ..client.types import AbstractStorageClient
@@ -78,7 +78,7 @@ class ProducerThread(threading.Thread):
         target_client: "AbstractStorageClient",
         target_path: str,
         progress: ProgressBar,
-        file_queue: QueueLike,
+        file_queue: QueueLike[OperationBatch],
         num_workers: int,
         shutdown_event: EventLike,
         delete_unmatched_files: bool = False,
@@ -110,7 +110,7 @@ class ProducerThread(threading.Thread):
         self.error = None
         self.total_work_units = 0
         self._current_batch: list[tuple[ObjectMetadata, ObjectMetadata | None]] = []
-        self._current_batch_type: OperationType | None = None
+        self._current_batch_type: BatchOperation | None = None
         self._current_batch_size_bucket: SizeBucket | None = None
 
     def _get_size_bucket(self, content_length: int) -> SizeBucket:
@@ -135,7 +135,7 @@ class ProducerThread(threading.Thread):
 
     def _enqueue_operation(
         self,
-        operation: OperationType,
+        operation: BatchOperation,
         source_metadata: ObjectMetadata,
         target_metadata: ObjectMetadata | None = None,
     ) -> None:

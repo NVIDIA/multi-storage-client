@@ -17,17 +17,20 @@ import json
 import os
 import queue
 import sys
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import assert_type, cast
 from unittest import mock
 
 import pytest
 
 import multistorageclient as msc
 from multistorageclient import _xattr
+from multistorageclient.providers.manifest_object_metadata import ManifestObjectMetadata
 from multistorageclient.sync import worker as sync_worker_module
 from multistorageclient.sync.transfer_progress import TransferProgress
-from multistorageclient.sync.types import OperationBatch, OperationType
+from multistorageclient.sync.types import BatchOperation, ErrorInfo, OperationBatch, OperationType, ResultMessage
 from multistorageclient.sync.worker import (
     check_skip_and_track_with_metadata_provider,
     update_posix_metadata,
@@ -82,6 +85,38 @@ def test_object_metadata_replace():
     assert replaced.last_modified == target_metadata.last_modified
     assert replaced.etag == target_metadata.etag
     assert replaced.metadata == {"version": "2", "owner": "ml-team"}
+
+    manifest_metadata = ManifestObjectMetadata.from_object_metadata(target_metadata, physical_path="physical/file.txt")
+    manifest_copy = manifest_metadata.replace(key="renamed.txt")
+    assert_type(manifest_copy, ManifestObjectMetadata)
+    assert isinstance(manifest_copy, ManifestObjectMetadata)
+    assert manifest_copy.physical_path == manifest_metadata.physical_path
+    assert manifest_copy.key == "renamed.txt"
+    assert manifest_metadata.key == target_metadata.key
+
+
+@pytest.mark.parametrize("num_threads", [1, 2])
+@pytest.mark.parametrize("operation", [OperationType.LOG, OperationType.PROGRESS])
+def test_worker_reports_unexpected_batch_operation(num_threads, operation):
+    source = mock.Mock(_metadata_provider=None, _bound_profile=None)
+    target = mock.Mock(_metadata_provider=None)
+    file_queue: queue.Queue[OperationBatch] = queue.Queue()
+    result_queue: queue.Queue[ResultMessage] = queue.Queue()
+    error_queue: queue.Queue[ErrorInfo | None] = queue.Queue()
+    shutdown_event = threading.Event()
+    file_queue.put(OperationBatch(cast(BatchOperation, operation), []))
+    file_queue.put(OperationBatch(OperationType.STOP, []))
+
+    sync_worker_module.sync_worker_process(
+        source, "", target, "", num_threads, False, file_queue, result_queue, error_queue, shutdown_event
+    )
+
+    error = error_queue.get_nowait()
+    assert error is not None
+    assert error.exception_type == "AssertionError"
+    assert error.operation == operation.value
+    assert shutdown_event.is_set()
+    assert result_queue.empty()
 
 
 def test_sync_with_worker_error_fail_fast():
@@ -425,7 +460,8 @@ def test_process_delete_batch_reports_errors():
 
     handler.process_delete_batch("w-0", _make_delete_batch("dst/f1.txt", "dst/f2.txt"))
 
-    error = handler.error_queue.get_nowait()
+    error = handler.error_queue.get(block=False)
+    assert error is not None
     assert error.worker_id == "w-0"
     assert error.file_key == "dst/f1.txt"
     assert "delete failed" in error.exception_message
@@ -460,6 +496,7 @@ def test_filter_with_metadata_provider_reports_errors():
 
     assert len(result) == 3
     error = handler.error_queue.get()
+    assert error is not None
     assert "overwrites not allowed" in error.exception_message
 
 

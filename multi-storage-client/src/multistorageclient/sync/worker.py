@@ -26,7 +26,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, assert_never
 from uuid import uuid4
 
 import xattr
@@ -35,7 +35,7 @@ from ..types import BatchTransferCallback, ObjectMetadata
 from ..utils import _invoke_batch_transfer, _transfer_notification, safe_makedirs
 from .metadata_proxy import QueueBackedMetadataProvider
 from .transfer_progress import TransferProgress
-from .types import ErrorInfo, EventLike, OperationBatch, OperationType, QueueLike
+from .types import ErrorInfo, EventLike, OperationBatch, OperationType, QueueLike, ResultMessage
 
 if TYPE_CHECKING:
     from ..client.types import AbstractStorageClient
@@ -199,8 +199,8 @@ class BatchSyncHandler(ABC):
         target_client: "AbstractStorageClient",
         target_path: str,
         preserve_source_attributes: bool,
-        result_queue: QueueLike,
-        error_queue: QueueLike,
+        result_queue: QueueLike[ResultMessage],
+        error_queue: QueueLike[ErrorInfo | None],
         temp_dir: str | None = None,
         progress: TransferProgress | None = None,
     ):
@@ -662,8 +662,8 @@ def create_sync_handler(
     target_client: "AbstractStorageClient",
     target_path: str,
     preserve_source_attributes: bool,
-    result_queue: QueueLike,
-    error_queue: QueueLike,
+    result_queue: QueueLike[ResultMessage],
+    error_queue: QueueLike[ErrorInfo | None],
     temp_dir: str | None = None,
     progress: TransferProgress | None = None,
 ) -> BatchSyncHandler:
@@ -707,9 +707,9 @@ def sync_worker_process(
     target_path: str,
     num_worker_threads: int,
     preserve_source_attributes: bool,
-    file_queue: QueueLike,
-    result_queue: QueueLike,
-    error_queue: QueueLike,
+    file_queue: QueueLike[OperationBatch],
+    result_queue: QueueLike[ResultMessage],
+    error_queue: QueueLike[ErrorInfo | None],
     shutdown_event: EventLike,
     temp_dir: str | None = None,
     track_transfers: bool = False,
@@ -761,12 +761,18 @@ def sync_worker_process(
                     file_queue.put(batch)
                     break
 
-                if batch.operation == OperationType.DELETE:
-                    handler.process_delete_batch(thread_id, batch)
-                elif batch.operation == OperationType.ADD:
-                    handler.process_add_batch(thread_id, batch)
-                elif batch.operation == OperationType.SYMLINK:
-                    handler.process_symlink_batch(thread_id, batch)
+                try:
+                    if batch.operation == OperationType.DELETE:
+                        handler.process_delete_batch(thread_id, batch)
+                    elif batch.operation == OperationType.ADD:
+                        handler.process_add_batch(thread_id, batch)
+                    elif batch.operation == OperationType.SYMLINK:
+                        handler.process_symlink_batch(thread_id, batch)
+                    else:
+                        assert_never(batch.operation)
+                except Exception as error:
+                    handler._report_error(thread_id, error, None, batch.operation)
+                    shutdown_event.set()
 
         if progress is not None:
             progress.start()

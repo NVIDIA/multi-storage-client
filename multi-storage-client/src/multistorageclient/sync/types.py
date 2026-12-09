@@ -15,12 +15,29 @@
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Literal, Optional, Protocol, TypeAlias, TypeVar
 
 if TYPE_CHECKING:
-    from ..types import ObjectMetadata
+    from logging import LogRecord
 
-QueueLike = Any  # queue.Queue | multiprocessing.Queue | SharedQueue
+    from ..types import ObjectMetadata
+    from .transfer_progress import TransferSnapshot
+
+_T = TypeVar("_T")
+
+
+class QueueLike(Protocol[_T]):
+    """The shared queue interface used by thread, process, and Ray workers."""
+
+    def put(self, item: _T, /, block: bool = True, timeout: float | None = None) -> None: ...
+
+    def get(self, block: bool = True, timeout: float | None = None) -> _T: ...
+
+    def empty(self) -> bool: ...
+
+    def qsize(self) -> int: ...
+
+
 EventLike = Any  # threading.Event | multiprocessing.Event | SharedEvent
 
 
@@ -56,6 +73,17 @@ class OperationType(Enum):
     STOP = "stop"  # Signal to stop the thread.
 
 
+BatchOperation: TypeAlias = Literal[OperationType.ADD, OperationType.DELETE, OperationType.SYMLINK, OperationType.STOP]
+
+ResultMessage: TypeAlias = (
+    tuple[Literal[OperationType.ADD], str, "ObjectMetadata"]
+    | tuple[Literal[OperationType.DELETE], str, "ObjectMetadata"]
+    | tuple[Literal[OperationType.PROGRESS], str, "TransferSnapshot"]
+    | tuple[Literal[OperationType.LOG], None, "LogRecord"]
+    | tuple[Literal[OperationType.STOP], None, None]
+)
+
+
 @dataclass
 class OperationBatch:
     """A batch of sync operations of the same type.
@@ -78,5 +106,5 @@ class OperationBatch:
     - The producer completes iteration
     """
 
-    operation: OperationType
+    operation: BatchOperation
     items: list[tuple["ObjectMetadata", Optional["ObjectMetadata"]]]

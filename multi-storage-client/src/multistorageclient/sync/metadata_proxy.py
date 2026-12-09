@@ -16,7 +16,7 @@
 from collections.abc import Iterator
 
 from ..types import MetadataProvider, ObjectMetadata, ResolvedPath
-from .types import OperationType, QueueLike
+from .types import OperationType, QueueLike, ResultMessage
 
 
 class QueueBackedMetadataProvider(MetadataProvider):
@@ -42,7 +42,7 @@ class QueueBackedMetadataProvider(MetadataProvider):
     (taken from the target listing) directly.
     """
 
-    def __init__(self, delegate: MetadataProvider, result_queue: QueueLike):
+    def __init__(self, delegate: MetadataProvider, result_queue: QueueLike[ResultMessage]):
         self._delegate = delegate
         self._result_queue = result_queue
 

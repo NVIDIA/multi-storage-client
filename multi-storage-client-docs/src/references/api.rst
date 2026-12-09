@@ -73,6 +73,9 @@ Shortcuts
 Types
 *****
 
+``ObjectMetadata.replace(**changes) -> Self`` preserves the concrete metadata
+subclass in both its return annotation and the returned shallow copy.
+
 .. automodule:: multistorageclient.types
    :members:
    :undoc-members:

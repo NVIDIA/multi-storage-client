@@ -29,7 +29,7 @@ from multistorageclient.sync.monitors import ErrorMonitorThread, ResultMonitorTh
 from multistorageclient.sync.producer import ProducerThread
 from multistorageclient.sync.progress_bar import ProgressBar
 from multistorageclient.sync.transfer_progress import TransferActivity, TransferSnapshot
-from multistorageclient.sync.types import ErrorInfo, OperationType
+from multistorageclient.sync.types import ErrorInfo, OperationType, ResultMessage
 from multistorageclient.types import ObjectMetadata
 
 
@@ -135,6 +135,26 @@ def test_result_monitor_drains_after_idle_refresh_error():
     assert shutdown_event.is_set()
     assert result_queue.get.call_count == 2
     progress.refresh.assert_called_once()
+
+
+def test_result_monitor_rejects_unexpected_operation_and_drains():
+    metadata = ObjectMetadata(key="file", content_length=1, last_modified=datetime.now(UTC))
+    result_queue: queue.Queue[ResultMessage] = queue.Queue()
+    result_queue.put(cast(ResultMessage, (OperationType.SYMLINK, "file", metadata)))
+    result_queue.put((OperationType.ADD, "after-error", metadata))
+    result_queue.put((OperationType.STOP, None, None))
+    provider = mock.Mock()
+    progress = mock.Mock()
+    monitor = ResultMonitorThread(mock.Mock(), "", progress, result_queue, metadata_provider=provider)
+
+    monitor.run()
+
+    assert isinstance(monitor.error, AssertionError)
+    assert monitor.shutdown_event.is_set()
+    assert monitor.totals() == (0, 0, 0, 0)
+    assert result_queue.empty()
+    provider.add_file.assert_not_called()
+    progress.update_progress.assert_not_called()
 
 
 def test_result_consumer_exits_with_stop_signal():

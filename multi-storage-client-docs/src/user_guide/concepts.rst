@@ -32,3 +32,9 @@ MSC uses the following concepts:
       bound to a particular dataset revision and a logical file key. A named profile
       identifies storage chosen during configuration. A URL resolver lets an
       application choose the dataset at runtime. See :ref:`url-resolvers`.
+
+   object metadata
+      :py:class:`~multistorageclient.types.ObjectMetadata` describes a stored object's
+      path, size, timestamps, and attributes. Its ``replace(**changes)`` method
+      creates a shallow copy with selected fields changed. The copy preserves the
+      concrete metadata subclass, including subclass-specific fields and type hints.
