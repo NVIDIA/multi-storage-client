@@ -219,7 +219,7 @@ def test_macos_stream_lifecycle(monkeypatch, scenario):
     assert command[command.index("-L") + 1] == "0"
     assert command[-4:] == ["-p", "100", "-p", "200"]
     assert factory.call_args.kwargs["stdout"] == 102
-    network_module.os.close.assert_called_once_with(102)
+    network_module.os.close.assert_called_once_with(102)  # type: ignore[ty:missing-attribute]
     assert process.stdout.closed
 
 

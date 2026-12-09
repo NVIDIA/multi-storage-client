@@ -26,7 +26,6 @@
   nodejs,
   openbao,
   openssl,
-  pyright,
   python311,
   pythonInterpreter ? python311,
   ruff,
@@ -35,6 +34,7 @@
   teleport,
   tempo,
   treefmt,
+  ty,
   util-linux,
   uv,
   versitygw,
@@ -86,8 +86,8 @@ mkShell {
     uv
     # Ruff.
     ruff
-    # Pyright.
-    pyright
+    # ty.
+    ty
     # Storage systems.
     multi-storage-client.packages.aistore
     azurite

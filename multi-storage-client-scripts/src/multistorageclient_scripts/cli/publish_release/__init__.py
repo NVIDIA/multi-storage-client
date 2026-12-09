@@ -75,7 +75,7 @@ argparse_extensions.add_argument_partial(parser=PARSER, arguments_type=Arguments
 )
 
 
-def func(arguments: Arguments) -> argparse_extensions.CommandFunction.ExitCode:
+def func(arguments: Arguments) -> argparse_extensions.ExitCode:
     with tempfile.TemporaryDirectory() as scratch_directory:
         # ----------------------------------------------------------------------------------------------------
         #

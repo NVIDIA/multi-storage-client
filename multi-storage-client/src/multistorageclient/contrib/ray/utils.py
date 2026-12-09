@@ -103,7 +103,7 @@ class SharedQueue:
     """
 
     def __init__(self, maxsize: int = 0):
-        self._actor = _QueueActor.remote(maxsize=maxsize)
+        self._actor: Any = _QueueActor.remote(maxsize=maxsize)
 
     def put(self, item: Any, block: bool = True, timeout: float | None = None) -> None:
         ray.get(self._actor.put.remote(item, block=block, timeout=timeout))
@@ -174,7 +174,7 @@ class SharedEvent:
             RPC calls when the event is not yet set. Default 1s means at most
             1 check/second per worker, dramatically reducing load on the actor.
         """
-        self._actor = _EventActor.remote()
+        self._actor: Any = _EventActor.remote()
         self._cache_ttl = cache_ttl
         self._local_state = False
         self._last_check = 0.0

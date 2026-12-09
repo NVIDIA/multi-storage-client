@@ -2581,7 +2581,7 @@ def test_merge_configs_handles_all_schema_fields():
     # Get all actual config fields from schema
     # Filter out JSON Schema validation keywords like 'additionalProperties'
     schema_metadata_keys = {"type", "additionalProperties", "required", "description"}
-    schema_fields = set(CONFIG_SCHEMA["properties"].keys()) - schema_metadata_keys
+    schema_fields = set(CONFIG_SCHEMA["properties"].keys()) - schema_metadata_keys  # type: ignore[ty:missing-union-attribute]
 
     source = inspect.getsource(_merge_configs)
     for field in schema_fields:
@@ -2766,7 +2766,7 @@ def test_immutable_dict_rejects_in_place_union():
     alias = frozen
 
     with pytest.raises(TypeError, match="ImmutableDict is immutable"):
-        frozen |= {"existing": {"value": 2}, "new": "value"}  # type: ignore
+        frozen |= {"existing": {"value": 2}, "new": "value"}
 
     assert frozen is alias
     assert frozen == original

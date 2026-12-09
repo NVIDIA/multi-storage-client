@@ -521,7 +521,7 @@ def verify_attributes(storage_client: msc.StorageClient, prefix: str) -> None:
 
     # Create the test files
     for test_file in filter_test_files:
-        storage_client.write(test_file["path"], test_content, attributes=test_file["attributes"])
+        storage_client.write(test_file["path"], test_content, attributes=test_file["attributes"])  # type: ignore[ty:invalid-argument-type]
 
     # Test 7a: list() with attribute_filter_expression
 

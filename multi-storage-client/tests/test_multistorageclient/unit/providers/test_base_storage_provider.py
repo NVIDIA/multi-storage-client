@@ -45,7 +45,7 @@ class MockBaseStorageProvider(BaseStorageProvider):
     ) -> int:
         return len(body)
 
-    def _get_object(self, path: str, byte_range: Range | None = None) -> bytes:
+    def _get_object(self, path: str, byte_range: Range | None = None) -> bytes:  # type: ignore[ty:incompatible-method-override]
         return b""
 
     def _copy_object(self, src_path: str, dest_path: str) -> int:

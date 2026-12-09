@@ -59,7 +59,7 @@ class _RefreshingAISAuth(AuthBase):
     def __init__(self, credentials_provider: CredentialsProvider) -> None:
         self._credentials_provider = credentials_provider
 
-    def __call__(self, request: PreparedRequest) -> PreparedRequest:
+    def __call__(self, r: PreparedRequest) -> PreparedRequest:
         try:
             self._credentials_provider.refresh_credentials()
             token = self._credentials_provider.get_credentials().token
@@ -67,8 +67,8 @@ class _RefreshingAISAuth(AuthBase):
                 raise ValueError("AIStore bearer token is missing")
         except Exception as error:
             raise RuntimeError("Failed to refresh AIStore credentials") from error
-        request.headers["Authorization"] = f"Bearer {token}"
-        return request
+        r.headers["Authorization"] = f"Bearer {token}"
+        return r
 
 
 class StaticAISCredentialProvider(CredentialsProvider):

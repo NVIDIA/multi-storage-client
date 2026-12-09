@@ -1248,7 +1248,7 @@ class BaseStorageProvider(StorageProvider):
         max_workers: int,
     ) -> list[ObjectMetadata]:
         """Ensure every entry has metadata, fetching missing ones concurrently."""
-        resolved: list[ObjectMetadata] = [None] * len(remote_paths)  # type: ignore[list-item]
+        resolved: list[ObjectMetadata] = [None] * len(remote_paths)  # type: ignore[ty:invalid-assignment]
         missing_indices: list[int] = []
 
         for i, remote_path in enumerate(remote_paths):

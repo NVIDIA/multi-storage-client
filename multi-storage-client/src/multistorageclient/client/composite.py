@@ -51,7 +51,7 @@ class CompositeStorageClient(AbstractStorageClient):
     Write operations raise NotImplementedError with clear error messages.
     """
 
-    _metadata_provider: MetadataProvider
+    _metadata_provider: MetadataProvider  # type: ignore[ty:incompatible-mutable-override]
 
     def __init__(self, config: StorageClientConfig):
         """

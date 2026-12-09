@@ -377,7 +377,7 @@ def test_metric_instrument_proxies_expose_mutating_methods() -> None:
     Pinning ``exposed`` keeps the proxy method set independent of the instrument's runtime shape.
     """
     # BaseManager registry entries are ``(callable, exposed, method_to_typeid, proxytype)``.
-    registry = telemetry.TelemetryManager._registry  # pyright: ignore [reportAttributeAccessIssue]
+    registry = telemetry.TelemetryManager._registry  # type: ignore[ty:missing-attribute]
     counter_exposed = registry[telemetry._fully_qualified_name(Counter)][1]
     gauge_exposed = registry[telemetry._fully_qualified_name(_Gauge)][1]
     up_down_counter_exposed = registry[telemetry._fully_qualified_name(UpDownCounter)][1]

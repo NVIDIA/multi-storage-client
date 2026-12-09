@@ -274,11 +274,11 @@ def test_single_client_is_rust_client_enabled(single_backend_config):
     assert single._is_rust_client_enabled() is False
 
     # Mock provider with _rust_client = None (disabled) - should return False
-    single._storage_provider._rust_client = None  # pyright: ignore[reportAttributeAccessIssue]
+    single._storage_provider._rust_client = None  # type: ignore[ty:missing-attribute]
     assert single._is_rust_client_enabled() is False
 
     # Mock provider with _rust_client set to a value - should return True
-    single._storage_provider._rust_client = MagicMock()  # pyright: ignore[reportAttributeAccessIssue]
+    single._storage_provider._rust_client = MagicMock()  # type: ignore[ty:missing-attribute]
     assert single._is_rust_client_enabled() is True
 
 
@@ -286,7 +286,7 @@ def test_list_recursive_rejects_removed_follow_symlinks_parameter(single_backend
     client = StorageClient(single_backend_config)
 
     with pytest.raises(TypeError):
-        client.list_recursive(path="/tmp/data", follow_symlinks=False)  # type: ignore[call-arg]
+        client.list_recursive(path="/tmp/data", follow_symlinks=False)  # type: ignore[ty:unknown-argument]
 
 
 def test_list_rejects_removed_prefix_parameter(single_backend_config):
@@ -1231,7 +1231,7 @@ def test_composite_client_list_with_url_prefix_does_not_mutate_metadata_provider
 
     assert sorted(obj.key for obj in client.list(include_url_prefix=True)) == expected
     assert sorted(obj.key for obj in client.list(include_url_prefix=True)) == expected
-    assert sorted(client._metadata_provider._files) == ["webdataset-00001.tar", "webdataset-00002.tar"]  # type: ignore[union-attr]
+    assert sorted(client._metadata_provider._files) == ["webdataset-00001.tar", "webdataset-00002.tar"]  # type: ignore[ty:missing-attribute]
 
 
 def test_batch_methods_accept_non_list_sequences():

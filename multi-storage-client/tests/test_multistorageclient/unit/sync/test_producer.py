@@ -206,14 +206,14 @@ def test_target_listing_requests_attributes_only_when_needed(
         )
     ]
 
-    source_client.list = lambda **kwargs: iter(source_files)  # type: ignore
+    source_client.list = lambda **kwargs: iter(source_files)
     list_kwargs: dict = {}
 
     def mock_target_list(**kwargs):
         list_kwargs.update(kwargs)
         return iter(target_files)
 
-    target_client.list = mock_target_list  # type: ignore
+    target_client.list = mock_target_list
 
     producer_thread = ProducerThread(
         source_client=cast(StorageClient, source_client),
@@ -581,8 +581,8 @@ def test_producer_updates_final_total():
         ObjectMetadata(key="file1.txt", content_length=100, last_modified=datetime(2025, 1, 1, 0, 0, 0, tzinfo=UTC)),
     ]
 
-    source_client.list = lambda **kwargs: iter(source_files)  # type: ignore
-    target_client.list = lambda **kwargs: iter(())  # type: ignore
+    source_client.list = lambda **kwargs: iter(source_files)
+    target_client.list = lambda **kwargs: iter(())
 
     progress = RecordingProgress()
     producer_thread = ProducerThread(
@@ -622,8 +622,8 @@ def test_progress_bar_update_in_producer_thread_without_deletion():
         ObjectMetadata(key="file6.txt", content_length=100, last_modified=datetime(2025, 1, 1, 0, 0, 0, tzinfo=UTC)),
     ]
 
-    source_client.list = lambda **kwargs: iter(source_files)  # type: ignore
-    target_client.list = lambda **kwargs: iter(target_files)  # type: ignore
+    source_client.list = lambda **kwargs: iter(source_files)
+    target_client.list = lambda **kwargs: iter(target_files)
 
     progress = ProgressBar(desc="Syncing", show_progress=True)
     file_queue = queue.Queue()
@@ -663,7 +663,7 @@ def test_progress_bar_update_in_producer_thread_with_deletion():
         ObjectMetadata(key="file3.txt", content_length=100, last_modified=datetime(2025, 1, 1, 0, 0, 0, tzinfo=UTC)),
     ]
 
-    target_client.list = lambda **kwargs: iter(target_files)  # type: ignore
+    target_client.list = lambda **kwargs: iter(target_files)
 
     progress = ProgressBar(desc="Syncing", show_progress=True)
     file_queue = queue.Queue()
@@ -707,8 +707,8 @@ def test_progress_total_excludes_pattern_excluded_files_present_on_both_sides():
         ObjectMetadata(key="changed.txt", content_length=100, last_modified=old),
         ObjectMetadata(key="same.log", content_length=100, last_modified=old),
     ]
-    source_client.list = lambda **kwargs: iter(source_files)  # type: ignore
-    target_client.list = lambda **kwargs: iter(target_files)  # type: ignore
+    source_client.list = lambda **kwargs: iter(source_files)
+    target_client.list = lambda **kwargs: iter(target_files)
 
     progress = ProgressBar(desc="Syncing", show_progress=True)
     file_queue: queue.Queue = queue.Queue()
@@ -758,8 +758,8 @@ def test_batch_flushing_on_operation_type_change():
         ObjectMetadata(key="file4.txt", content_length=100, last_modified=datetime(2025, 1, 1, 0, 0, 0, tzinfo=UTC)),
     ]
 
-    source_client.list = lambda **kwargs: iter(source_files)  # type: ignore
-    target_client.list = lambda **kwargs: iter(target_files)  # type: ignore
+    source_client.list = lambda **kwargs: iter(source_files)
+    target_client.list = lambda **kwargs: iter(target_files)
 
     progress = ProgressBar(desc="Syncing", show_progress=False)
     file_queue = queue.Queue()
@@ -807,8 +807,8 @@ def test_producer_thread_with_shutdown_event():
         for i in range(1_000_000)
     ]
 
-    source_client.list = lambda **kwargs: iter(source_files)  # type: ignore
-    target_client.list = lambda **kwargs: iter([])  # type: ignore
+    source_client.list = lambda **kwargs: iter(source_files)
+    target_client.list = lambda **kwargs: iter([])
 
     progress = ProgressBar(desc="Syncing", show_progress=False)
     file_queue = queue.Queue()
@@ -898,8 +898,8 @@ def test_batch_flushing_on_size_bucket_change():
 
     target_files = []
 
-    source_client.list = lambda **kwargs: iter(source_files)  # type: ignore
-    target_client.list = lambda **kwargs: iter(target_files)  # type: ignore
+    source_client.list = lambda **kwargs: iter(source_files)
+    target_client.list = lambda **kwargs: iter(target_files)
 
     progress = ProgressBar(desc="Syncing", show_progress=False)
     file_queue = queue.Queue()
@@ -1128,7 +1128,7 @@ def test_sync_keeps_object_keys_named_like_download_staging(tmp_path, explicit_f
     source_files = [ObjectMetadata(key, 7, timestamp) for key in (".model.bin.msc-dl/chunk", "ordinary")]
     target_files = [ObjectMetadata(".other.bin.msc-dl/chunk", 7, timestamp)]
     source.list = lambda **kwargs: iter(source_files)  # type: ignore[assignment]
-    source.info = lambda path, **kwargs: next(item for item in source_files if item.key == path)  # type: ignore[attr-defined]
+    source.info = lambda path, **kwargs: next(item for item in source_files if item.key == path)  # type: ignore[ty:missing-attribute]
     target.list = lambda **kwargs: iter(target_files)  # type: ignore[assignment]
     if posix_target:
         target = StorageClient(

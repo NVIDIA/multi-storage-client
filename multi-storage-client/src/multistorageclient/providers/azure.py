@@ -420,7 +420,7 @@ class AzureBlobStorageProvider(BaseStorageProvider):
 
         return self._translate_errors(_invoke_api, operation="PUT", container=container_name, blob=blob_name)
 
-    def _get_object(self, path: str, byte_range: Range | None = None) -> bytes:
+    def _get_object(self, path: str, byte_range: Range | None = None) -> bytes:  # type: ignore[ty:incompatible-method-override]
         container_name, blob_name = split_path(path)
         self._refresh_blob_service_client_if_needed()
 
@@ -771,7 +771,7 @@ class AzureBlobStorageProvider(BaseStorageProvider):
             return self._translate_errors(_invoke_api, operation="PUT", container=container_name, blob=blob_name)
         else:
             if isinstance(f, io.StringIO):
-                fp: IO = io.BytesIO(f.getvalue().encode("utf-8"))  # type: ignore
+                fp: IO = io.BytesIO(f.getvalue().encode("utf-8"))
             else:
                 fp = f
 

@@ -230,7 +230,7 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
         """
         await self.asynchronize_sync(self.cp_file, path1, path2, **kwargs)
 
-    def get_file(self, rpath: str, lpath: str, **kwargs: Any) -> None:
+    def get_file(self, rpath: str, lpath: str, **kwargs: Any) -> None:  # type: ignore[ty:incompatible-method-override]
         """
         Downloads a file from the remote path to the local path.
 
@@ -251,7 +251,7 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
         """
         await self.asynchronize_sync(self.get_file, rpath, lpath, **kwargs)
 
-    def put_file(self, lpath: str, rpath: str, **kwargs: Any) -> None:
+    def put_file(self, lpath: str, rpath: str, **kwargs: Any) -> None:  # type: ignore[ty:incompatible-method-override]
         """
         Uploads a local file to the remote path.
 
@@ -263,7 +263,7 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
         storage_client, rpath = self.resolve_path_and_storage_client(rpath)
         storage_client.upload_file(rpath, lpath, attributes=attributes_dict)
 
-    async def _put_file(self, lpath: str, rpath: str, **kwargs: Any) -> None:
+    async def _put_file(self, lpath: str, rpath: str, **kwargs: Any) -> None:  # type: ignore[ty:incompatible-method-override]
         """
         Asynchronously uploads a local file to the remote path.
 
@@ -273,7 +273,7 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
         """
         await self.asynchronize_sync(self.put_file, lpath, rpath, **kwargs)
 
-    def open(self, path: str, mode: str = "rb", **kwargs: Any) -> PosixFile | ObjectFile:
+    def open(self, path: str, mode: str = "rb", **kwargs: Any) -> PosixFile | ObjectFile:  # type: ignore[ty:incompatible-method-override]
         """
         Opens a file at the given path.
 
@@ -286,7 +286,7 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
         storage_client, path = self.resolve_path_and_storage_client(path)
         return storage_client.open(path, mode, **kwargs)
 
-    async def _open(self, path: str, mode: str = "rb", **kwargs: Any) -> PosixFile | ObjectFile:
+    async def _open(self, path: str, mode: str = "rb", **kwargs: Any) -> PosixFile | ObjectFile:  # type: ignore[ty:incompatible-method-override]
         """
         Asynchronously opens a file at the given path.
 
@@ -298,7 +298,7 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
         """
         return await self.asynchronize_sync(self.open, path, mode, **kwargs)
 
-    def pipe_file(self, path: str, value: bytes, **kwargs: Any) -> None:
+    def pipe_file(self, path: str, value: bytes, **kwargs: Any) -> None:  # type: ignore[ty:incompatible-method-override]
         """
         Writes a value (bytes) directly to a file at the given path.
 
@@ -310,7 +310,7 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
         storage_client, path = self.resolve_path_and_storage_client(path)
         storage_client.write(path, value, attributes=attributes_dict)
 
-    async def _pipe_file(self, path: str, value: bytes, **kwargs: Any) -> None:
+    async def _pipe_file(self, path: str, value: bytes, **kwargs: Any) -> None:  # type: ignore[ty:incompatible-method-override]
         """
         Asynchronously writes a value (bytes) directly to a file at the given path.
 

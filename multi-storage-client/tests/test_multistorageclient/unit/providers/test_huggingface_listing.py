@@ -68,7 +68,7 @@ def hf_provider(paths_info_session):
     with patch("multistorageclient.providers.huggingface.HfApi", return_value=hf_client):
         provider = HuggingFaceStorageProvider(repository_id="org/repo")
     # The path is not a file, so listing proceeds to list_repo_tree.
-    provider._get_object_metadata = MagicMock(side_effect=FileNotFoundError("not a file"))  # type: ignore
+    provider._get_object_metadata = MagicMock(side_effect=FileNotFoundError("not a file"))
     with patch("multistorageclient.providers.huggingface.get_session", return_value=paths_info_session):
         yield provider
 

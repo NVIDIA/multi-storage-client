@@ -47,7 +47,7 @@ class OutdatedStorageProvider(BaseStorageProvider):
     ) -> int:
         return len(body)
 
-    def _get_object(self, path: str, byte_range: Range | None = None) -> bytes:
+    def _get_object(self, path: str, byte_range: Range | None = None) -> bytes:  # type: ignore[ty:incompatible-method-override]
         return b""
 
     def _copy_object(self, src_path: str, dest_path: str) -> int:
@@ -65,7 +65,7 @@ class OutdatedStorageProvider(BaseStorageProvider):
         else:
             return ObjectMetadata(key=path, content_length=0, type="file", last_modified=datetime.now(tz=UTC))
 
-    def _list_objects(
+    def _list_objects(  # type: ignore[ty:incompatible-method-override]
         self,
         prefix: str,  # Note: using 'prefix' instead of 'path' (old interface)
         start_after: str | None = None,
@@ -211,7 +211,7 @@ def test_outdated_provider_list_objects_through_provider_api():
     # Test case 2: Use of the "prefix" parameter would fail because the BaseStorageProvider.list_objects expects "path", not "prefix"
     # We don't expect this API to be used directly by the application, that's why we don't support backward compatibility for this case.
     with pytest.raises(TypeError):
-        list(provider.list_objects(prefix="test/path"))  # pyright: ignore [reportCallIssue]
+        list(provider.list_objects(prefix="test/path"))  # type: ignore[ty:missing-argument, ty:unknown-argument]
 
     # Test case 3: Use of the new "path" parameter (works)
     result = list(provider.list_objects(path="test/path"))

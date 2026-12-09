@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 import types
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import closing, contextmanager
 from typing import Any
 
@@ -43,7 +43,7 @@ class CappedProgressBar(tqdm):
         return values
 
     @staticmethod
-    def format_meter(n, total, finalized=True, **kwargs):
+    def format_meter(n, total, finalized=True, **kwargs):  # type: ignore[ty:incompatible-method-override]
         """
         Override format_meter to cap percentage at 99.9% unless truly complete.
         """
@@ -152,7 +152,7 @@ class ProgressBar:
         )
 
     @contextmanager
-    def network_throughput(self, pids: set[int]) -> Iterator[None]:
+    def network_throughput(self, pids: set[int]) -> Generator[None, None, None]:
         """Sample network traffic for the duration of local worker execution."""
         if not self._show_network_throughput or self.pbar is None:
             yield

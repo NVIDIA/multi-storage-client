@@ -1296,7 +1296,7 @@ def test_rustclient_credentials_refresh_multiple_threads(
             results = [f.result() for f in concurrent.futures.as_completed(futures)]
 
         total_time_seconds = time.time() - start_time
-        final_refresh_count = credentials_provider.refresh_count  # type: ignore
+        final_refresh_count = credentials_provider.refresh_count
 
         print("\n[Test Results]")
         print(f"  Total time: {total_time_seconds:.2f}s")

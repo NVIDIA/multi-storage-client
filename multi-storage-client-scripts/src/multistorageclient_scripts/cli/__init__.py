@@ -35,7 +35,7 @@ PARSER = argparse.ArgumentParser(
 SUBPARSERS = PARSER.add_subparsers()
 
 
-def func(arguments: Arguments) -> int:
+def func(arguments: Arguments) -> argparse_extensions.ExitCode:
     PARSER.print_help()
     return 0
 

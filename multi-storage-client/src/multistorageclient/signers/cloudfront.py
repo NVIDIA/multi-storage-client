@@ -103,6 +103,7 @@ class CloudFrontURLSigner(URLSigner):
             separators=(",", ":"),
         )
 
+        assert PKCS1v15 is not None and SHA1 is not None
         signature = private_key.sign(policy.encode("utf-8"), PKCS1v15(), SHA1())  # type: ignore[union-attr]
 
         encoded_sig = _cf_b64encode(signature)

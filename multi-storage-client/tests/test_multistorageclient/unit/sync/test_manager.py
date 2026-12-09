@@ -251,8 +251,8 @@ def test_sync_objects_commits_metadata_by_default(source_posix, target_posix, de
         ObjectMetadata(key="file1.txt", content_length=100, last_modified=datetime(2025, 1, 1, 1, 0, 0, tzinfo=UTC)),
     ]
 
-    source_client.list = lambda **kwargs: iter(source_files)  # type: ignore
-    target_client.list = lambda **kwargs: iter(target_files)  # type: ignore
+    source_client.list = lambda **kwargs: iter(source_files)
+    target_client.list = lambda **kwargs: iter(target_files)
 
     manager = SyncManager(
         source_client=cast(StorageClient, source_client),
@@ -291,8 +291,8 @@ def test_sync_objects_skips_commit_when_commit_metadata_false():
         ObjectMetadata(key="file1.txt", content_length=100, last_modified=datetime(2025, 1, 1, 1, 0, 0, tzinfo=UTC)),
     ]
 
-    source_client.list = lambda **kwargs: iter(source_files)  # type: ignore
-    target_client.list = lambda **kwargs: iter(target_files)  # type: ignore
+    source_client.list = lambda **kwargs: iter(source_files)
+    target_client.list = lambda **kwargs: iter(target_files)
 
     manager = SyncManager(
         source_client=cast(StorageClient, source_client),
@@ -528,8 +528,8 @@ class TestSyncObjectsDryrun:
             ObjectMetadata(key="b.txt", content_length=200, last_modified=datetime(2025, 1, 2, tzinfo=UTC)),
         ]
 
-        source_client.list = lambda **kwargs: iter(source_files)  # type: ignore
-        target_client.list = lambda **kwargs: iter([])  # type: ignore
+        source_client.list = lambda **kwargs: iter(source_files)
+        target_client.list = lambda **kwargs: iter([])
 
         manager = SyncManager(
             source_client=cast(StorageClient, source_client),
@@ -560,8 +560,8 @@ class TestSyncObjectsDryrun:
             ObjectMetadata(key="old.txt", content_length=50, last_modified=datetime(2025, 1, 1, tzinfo=UTC)),
         ]
 
-        source_client.list = lambda **kwargs: iter([])  # type: ignore
-        target_client.list = lambda **kwargs: iter(target_files)  # type: ignore
+        source_client.list = lambda **kwargs: iter([])
+        target_client.list = lambda **kwargs: iter(target_files)
 
         manager = SyncManager(
             source_client=cast(StorageClient, source_client),
@@ -596,8 +596,8 @@ class TestSyncObjectsDryrun:
             ObjectMetadata(key="same.txt", content_length=100, last_modified=datetime(2025, 1, 1, tzinfo=UTC)),
         ]
 
-        source_client.list = lambda **kwargs: iter(source_files)  # type: ignore
-        target_client.list = lambda **kwargs: iter(target_files)  # type: ignore
+        source_client.list = lambda **kwargs: iter(source_files)
+        target_client.list = lambda **kwargs: iter(target_files)
 
         manager = SyncManager(
             source_client=cast(StorageClient, source_client),
@@ -630,8 +630,8 @@ class TestSyncObjectsDryrun:
             ObjectMetadata(key="file.txt", content_length=100, last_modified=datetime(2025, 1, 1, tzinfo=UTC)),
         ]
 
-        source_client.list = lambda **kwargs: iter(source_files)  # type: ignore
-        target_client.list = lambda **kwargs: iter(target_files)  # type: ignore
+        source_client.list = lambda **kwargs: iter(source_files)
+        target_client.list = lambda **kwargs: iter(target_files)
 
         manager = SyncManager(
             source_client=cast(StorageClient, source_client),
@@ -656,8 +656,8 @@ class TestSyncObjectsDryrun:
         source_client = MockStorageClient()
         target_client = MockStorageClient()
 
-        source_client.list = lambda **kwargs: iter([])  # type: ignore
-        target_client.list = lambda **kwargs: iter([])  # type: ignore
+        source_client.list = lambda **kwargs: iter([])
+        target_client.list = lambda **kwargs: iter([])
 
         manager = SyncManager(
             source_client=cast(StorageClient, source_client),
@@ -703,8 +703,8 @@ class TestSyncObjectsDryrun:
             ObjectMetadata(key="changed.txt", content_length=100, last_modified=datetime(2025, 1, 1, tzinfo=UTC)),
         ]
 
-        source_client.list = lambda **kwargs: iter(source_files)  # type: ignore
-        target_client.list = lambda **kwargs: iter(target_files)  # type: ignore
+        source_client.list = lambda **kwargs: iter(source_files)
+        target_client.list = lambda **kwargs: iter(target_files)
 
         manager = SyncManager(
             source_client=cast(StorageClient, source_client),
@@ -732,8 +732,8 @@ class TestSyncObjectsDryrun:
             ObjectMetadata(key="extra.txt", content_length=50, last_modified=datetime(2025, 1, 1, tzinfo=UTC)),
         ]
 
-        source_client.list = lambda **kwargs: iter([])  # type: ignore
-        target_client.list = lambda **kwargs: iter(target_files)  # type: ignore
+        source_client.list = lambda **kwargs: iter([])
+        target_client.list = lambda **kwargs: iter(target_files)
 
         manager = SyncManager(
             source_client=cast(StorageClient, source_client),
@@ -761,8 +761,8 @@ class TestSyncObjectsDryrun:
             ),
         ]
 
-        source_client.list = lambda **kwargs: iter(source_files)  # type: ignore
-        target_client.list = lambda **kwargs: iter([])  # type: ignore
+        source_client.list = lambda **kwargs: iter(source_files)
+        target_client.list = lambda **kwargs: iter([])
 
         manager = SyncManager(
             source_client=cast(StorageClient, source_client),
@@ -791,8 +791,8 @@ class TestSyncObjectsDryrun:
             ObjectMetadata(key="a.txt", content_length=100, last_modified=datetime(2025, 1, 1, tzinfo=UTC)),
         ]
 
-        source_client.list = lambda **kwargs: iter(source_files)  # type: ignore
-        target_client.list = lambda **kwargs: iter([])  # type: ignore
+        source_client.list = lambda **kwargs: iter(source_files)
+        target_client.list = lambda **kwargs: iter([])
 
         output_dir = str(tmp_path / "my_dryrun")
 

@@ -108,7 +108,7 @@ def retry(func: Callable) -> Callable:
             if isinstance(error, FileNotFoundError):
                 # FileNotFoundError is expected in many scenarios (e.g., zarr probing for metadata files)
                 # Log at debug level to avoid cluttering logs with expected 404s
-                logger.debug("File not found for %s: %s", func.__name__, error)
+                logger.debug("File not found for %s: %s", getattr(func, "__name__", repr(func)), error)
                 return _RetryDecision(
                     retryable=False,
                     error=error,
@@ -118,7 +118,7 @@ def retry(func: Callable) -> Callable:
             return _RetryDecision(retryable=False, error=error, message=str(error))
 
         return _run_with_retry(
-            operation_name=func.__name__,
+            operation_name=getattr(func, "__name__", repr(func)),
             retry_config=retry_config,
             call=lambda: func(*args, **kwargs),
             classify_error=_classify_error,
@@ -150,7 +150,7 @@ def batch_retry(func: Callable | None = None, *, operation_name: str | None = No
         ) -> Any:
             retry_config = getattr(storage_client_instance, "_retry_config", None)
             pending_indices = list(indices)
-            name = operation_name or batch_func.__name__
+            name = operation_name or getattr(batch_func, "__name__", repr(batch_func))
 
             def _call_batch() -> Any:
                 return batch_func(storage_client_instance, pending_indices, *args, **kwargs)

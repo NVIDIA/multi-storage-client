@@ -120,7 +120,9 @@ class SingleStorageClient(AbstractStorageClient):
     """
 
     _config: StorageClientConfig
-    _storage_provider: StorageProvider
+    _storage_provider: StorageProvider  # type: ignore[ty:incompatible-mutable-override]
+    _replicas: list[AbstractStorageClient]
+    _writable_replicas: list[AbstractStorageClient]
     _metadata_provider_lock: "threading.Lock | None" = None
     _stop_event: threading.Event | None = None
     _replica_manager: ReplicaManager | None = None
@@ -193,8 +195,8 @@ class SingleStorageClient(AbstractStorageClient):
         # Sort replicas by read_priority, the first one is the primary replica.
         sorted_replicas = sorted(replicas, key=lambda r: r.read_priority)
 
-        replica_clients = []
-        writable_replica_clients = []
+        replica_clients: list[AbstractStorageClient] = []
+        writable_replica_clients: list[AbstractStorageClient] = []
         for replica in sorted_replicas:
             replica_config = self._config._related_config(replica.replica_profile)
 

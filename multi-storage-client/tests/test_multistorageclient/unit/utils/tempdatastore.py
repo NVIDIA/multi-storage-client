@@ -136,7 +136,7 @@ class TemporaryAWSS3Bucket(TemporaryDataStore):
         }
 
         if enable_rust_client:
-            self._profile_config_dict["storage_provider"]["options"]["rust_client"] = {
+            self._profile_config_dict["storage_provider"]["options"]["rust_client"] = {  # type: ignore[ty:invalid-assignment]
                 "allow_http": True,
             }
 

@@ -90,7 +90,7 @@ class TestOTLPExporterWithMTLS:
                 "certificate_file": temp_cert_files["ca_path"],
             }
 
-            OTLPMetricExporter(**exporter_options)
+            OTLPMetricExporter(**exporter_options)  # type: ignore[ty:no-matching-overload]
 
             mock_init.assert_called_once_with(**exporter_options)
 
@@ -111,7 +111,7 @@ class TestOTLPExporterWithMTLS:
                 "compression": "gzip",
             }
 
-            OTLPMetricExporter(**exporter_options)
+            OTLPMetricExporter(**exporter_options)  # type: ignore[ty:no-matching-overload]
 
             call_kwargs = mock_init.call_args[1]
             assert call_kwargs["endpoint"] == "https://otlp.example.com/v1/metrics"

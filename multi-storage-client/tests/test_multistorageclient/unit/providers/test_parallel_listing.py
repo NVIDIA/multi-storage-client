@@ -53,7 +53,7 @@ def _build_s3_provider(temp_bucket, *, enable_rust: bool):
     }
     if enable_rust:
         kwargs["rust_client"] = storage_options.get("rust_client", {})
-    return S3StorageProvider(**kwargs)
+    return S3StorageProvider(**kwargs)  # type: ignore[ty:invalid-argument-type]
 
 
 def _build_gcs_provider(temp_bucket):
@@ -269,7 +269,7 @@ def test_supports_parallel_listing(request, provider_fixture, expected):
 
 
 @pytest.mark.parametrize("provider_fixture", PARALLEL_PROVIDERS)
-@pytest.mark.parametrize("case", STRUCTURE_CASES, ids=[c["name"] for c in STRUCTURE_CASES])
+@pytest.mark.parametrize("case", STRUCTURE_CASES, ids=[str(c["name"]) for c in STRUCTURE_CASES])
 def test_recursive_matches_sequential(request, provider_fixture, case):
     provider = request.getfixturevalue(provider_fixture)
     created_keys = _create_test_files(provider, case["structure"])

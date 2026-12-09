@@ -46,7 +46,7 @@ class _OTLPMSALMetricExporter(OTLPMetricExporter):
         def __init__(self, access_token_provider: AccessTokenProvider, *args, **kwargs):
             max_retries = kwargs.get("max_retries", _OTLPMSALMetricExporter._MAX_RETRIES)
 
-            retry_kwargs = {
+            retry_kwargs: dict[str, Any] = {
                 "total": max_retries,
                 "backoff_factor": _OTLPMSALMetricExporter._BACKOFF_FACTOR,
                 "connect": max_retries,

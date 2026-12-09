@@ -226,7 +226,7 @@ class OracleStorageProvider(BaseStorageProvider):
 
         return self._translate_errors(_invoke_api, operation="PUT", bucket=bucket, key=key)
 
-    def _get_object(self, path: str, byte_range: Range | None = None) -> bytes:
+    def _get_object(self, path: str, byte_range: Range | None = None) -> bytes:  # type: ignore[ty:incompatible-method-override]
         bucket, key = split_path(path)
         self._refresh_oci_client_if_needed()
 
@@ -423,7 +423,7 @@ class OracleStorageProvider(BaseStorageProvider):
                     )
 
                 if not response:
-                    return []
+                    return
 
                 # A response holds both prefixes and objects for the same key window, so a prefix past
                 # end_at must not stop the listing before the response's objects have been processed.

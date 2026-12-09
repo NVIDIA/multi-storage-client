@@ -53,7 +53,7 @@ instantiates :class:`CuObjEngine` when the ``rdma`` option is configured.
 import ctypes
 import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 from botocore.handlers import add_expect_header
@@ -303,7 +303,7 @@ class CuObjEngine:
         raise CuObjError(f"RDMA {'PUT' if is_put else 'GET'} failed (http={status}, {X_AMZ_RDMA_REPLY}={reply!r})")
 
     @contextmanager
-    def transfer(self, buffer: bytearray | memoryview, is_put: bool) -> Iterator[None]:
+    def transfer(self, buffer: bytearray | memoryview, is_put: bool) -> Generator[None, None, None]:
         """Register ``buffer`` for the wrapped request, then release its token and deregister it.
 
         Tokens are minted per signing attempt by the ``before-sign`` hook. The

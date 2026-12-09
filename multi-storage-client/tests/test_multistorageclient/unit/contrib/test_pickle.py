@@ -80,7 +80,7 @@ def test_pickle_dump(sample_data):
         # Test dump with msc.open (file-like object). The wrong argument type is the point of the
         # test: dump only accepts a path, and passing a file object must raise.
         with pytest.raises(NotImplementedError), msc.open(msc_path, "wb") as file:
-            msc.pickle.dump(sample_data, file)  # pyright: ignore[reportArgumentType]
+            msc.pickle.dump(sample_data, file)  # type: ignore[ty:invalid-argument-type]
 
 
 @pytest.mark.parametrize(

@@ -379,13 +379,13 @@ def test_manifest_delete_symlink_keeps_target():
             link_path = f"{prefix}/link{index}.txt"
             physical_link_path = f"{prefix}/physical{index}.txt"
             storage_provider.make_symlink(physical_link_path, target_path)
-            storage_client._metadata_provider.add_file(  # type: ignore[union-attr]
+            storage_client._metadata_provider.add_file(  # type: ignore[ty:missing-union-attribute]
                 link_path,
                 ObjectMetadata(
                     key=link_path, content_length=0, last_modified=datetime.now(tz=UTC), symlink_target="target.txt"
                 ),
             )
-            storage_client._metadata_provider.add_file(  # type: ignore[union-attr]
+            storage_client._metadata_provider.add_file(  # type: ignore[ty:missing-union-attribute]
                 physical_link_path, storage_provider.get_object_metadata(physical_link_path)
             )
             storage_client.commit_metadata()
@@ -544,7 +544,7 @@ def test_manifest_metadata_attribute_filtering():
 
         # Write all test files with attributes
         for test_file in test_files:
-            storage_client.write(test_file["path"], test_file["content"], attributes=test_file["attributes"])
+            storage_client.write(test_file["path"], test_file["content"], attributes=test_file["attributes"])  # type: ignore[ty:invalid-argument-type]
 
         # Commit metadata to manifest
         storage_client.commit_metadata()

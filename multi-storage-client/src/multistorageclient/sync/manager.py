@@ -25,6 +25,7 @@ import signal
 import tempfile
 import threading
 import time
+from collections.abc import Sequence
 from multiprocessing.queues import Queue as MultiprocessingQueue
 from typing import TYPE_CHECKING, assert_never, cast
 
@@ -58,7 +59,7 @@ def _sync_worker_process_local(*args) -> None:
         sync_worker_process(*args)
 
 
-def _describe_failed_workers(processes: list[multiprocessing.process.BaseProcess]) -> str:
+def _describe_failed_workers(processes: Sequence[multiprocessing.process.BaseProcess]) -> str:
     return "Worker processes exited unexpectedly: " + ", ".join(
         f"pid {process.pid} (exit code {process.exitcode})" for process in processes
     )
@@ -345,7 +346,7 @@ class SyncManager:
                             running = {process.sentinel: process for process in processes}
                             while running:
                                 for sentinel in multiprocessing.connection.wait(list(running)):
-                                    running.pop(sentinel).join()
+                                    running.pop(cast(int, sentinel)).join()
                                 failed = [process for process in processes if process.exitcode not in (None, 0)]
                                 if failed:
                                     # A worker that dies can leave a shared queue locked, so the others might never

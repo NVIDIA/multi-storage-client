@@ -722,7 +722,7 @@ def _init_server(address: str | tuple[str, int] | None = None) -> Telemetry:
             try:
                 telemetry_manager.connect()
                 logger.debug(f"Connected to telemetry manager server at {telemetry_manager.address}.")
-                return _TELEMETRY_PROXIES.setdefault(telemetry_proxies_key, telemetry_manager.Telemetry())  # pyright: ignore [reportAttributeAccessIssue]
+                return _TELEMETRY_PROXIES.setdefault(telemetry_proxies_key, telemetry_manager.Telemetry())  # type: ignore[ty:missing-attribute]
             except Exception:
                 logger.debug(
                     f"Failed to connect to telemetry manager server at {telemetry_manager.address}!", exc_info=True
@@ -773,7 +773,7 @@ def _init_client(address: str | tuple[str, int] | None = None) -> Telemetry:
                 try:
                     telemetry_manager.connect()
                     logger.debug(f"Connected to telemetry manager server at {telemetry_manager.address}.")
-                    return _TELEMETRY_PROXIES.setdefault(telemetry_proxies_key, telemetry_manager.Telemetry())  # pyright: ignore [reportAttributeAccessIssue]
+                    return _TELEMETRY_PROXIES.setdefault(telemetry_proxies_key, telemetry_manager.Telemetry())  # type: ignore[ty:missing-attribute]
                 except Exception:
                     logger.debug(
                         f"Failed to connect to telemetry manager server at {telemetry_manager.address}!",

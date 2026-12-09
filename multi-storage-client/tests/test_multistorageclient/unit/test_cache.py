@@ -1542,7 +1542,7 @@ def test_cached_range_read_without_version_check_avoids_remote_requests(tmpdir, 
         key = "data/ranges.bin"
         content = b"complete cached file contents"
         client.write(key, content)
-        client._is_posix_file_storage_provider = lambda: False  # type: ignore
+        client._is_posix_file_storage_provider = lambda: False
         cache_manager = client._cache_manager
         assert cache_manager is not None
         assert client.read(key, check_source_version=read_check_mode) == content
@@ -1584,7 +1584,7 @@ def test_full_file_byte_range_read_is_served_from_cache(tmpdir):
         storage_client.write("data/x.bin", content)
 
         # Exercise the remote cache path with a stable source version.
-        storage_client._is_posix_file_storage_provider = lambda: False  # type: ignore
+        storage_client._is_posix_file_storage_provider = lambda: False
         original_get_object_metadata = provider.get_object_metadata
 
         def get_object_metadata_with_etag(path: str, strict: bool = True):
@@ -1592,7 +1592,7 @@ def test_full_file_byte_range_read_is_served_from_cache(tmpdir):
             metadata.etag = "etag-1"
             return metadata
 
-        provider.get_object_metadata = get_object_metadata_with_etag  # type: ignore
+        provider.get_object_metadata = get_object_metadata_with_etag
         get_object_calls = 0
         original_get_object = provider.get_object
 
@@ -1601,7 +1601,7 @@ def test_full_file_byte_range_read_is_served_from_cache(tmpdir):
             get_object_calls += 1
             return original_get_object(path, byte_range=byte_range)
 
-        provider.get_object = counting_get_object  # type: ignore
+        provider.get_object = counting_get_object
         cache_manager = storage_client._cache_manager
         assert cache_manager is not None
         cache_set_calls = 0
@@ -1612,7 +1612,7 @@ def test_full_file_byte_range_read_is_served_from_cache(tmpdir):
             cache_set_calls += 1
             return original_cache_set(*args, **kwargs)
 
-        cache_manager.set = counting_cache_set  # type: ignore
+        cache_manager.set = counting_cache_set
 
         for _ in range(3):
             assert storage_client.read("data/x.bin", byte_range=Range(offset=0, size=len(content))) == content
@@ -1719,7 +1719,7 @@ def test_cache_first_open_honors_text_mode(tmpdir):
         storage_client = SingleStorageClient(config=StorageClientConfig.from_dict(config_dict, profile=profile))
         storage_client.write("text.txt", b"hello\nworld\n")
         # Exercise the ObjectFile cache path rather than the POSIX passthrough.
-        storage_client._is_posix_file_storage_provider = lambda: False  # type: ignore
+        storage_client._is_posix_file_storage_provider = lambda: False
 
         # First open populates the cache, the second one takes the cache-first fast path.
         for _ in range(2):
@@ -1751,7 +1751,7 @@ def test_cached_text_open_honors_encoding(tmpdir):
         text = "h\u00e9llo w\u00f6rld\n"
         storage_client.write("latin1.txt", text.encode("latin-1"))
         # Exercise the ObjectFile cache path rather than the POSIX passthrough.
-        storage_client._is_posix_file_storage_provider = lambda: False  # type: ignore
+        storage_client._is_posix_file_storage_provider = lambda: False
 
         # First open is a cache miss, the second one takes the cache-first fast path.
         for _ in range(2):

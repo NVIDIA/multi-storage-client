@@ -23,7 +23,7 @@ import threading
 import time
 import traceback
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, assert_never
@@ -426,7 +426,7 @@ class BatchSyncHandler(ABC):
                 exception_message=str(exception),
                 traceback_str=traceback.format_exc(),
                 file_key=file_key,
-                operation=operation.value if operation else "unknown",
+                operation=operation.value,
             )
             self.error_queue.put(error_info)
         else:
@@ -455,7 +455,7 @@ class PosixToPosixHandler(BatchSyncHandler):
         shutil.copy2(source_physical_path, target_physical_path)
 
     @contextlib.contextmanager
-    def _reference_target_directory(self, target_path: str) -> Iterator[int]:
+    def _reference_target_directory(self, target_path: str) -> Generator[int, None, None]:
         parent = os.path.realpath(os.path.dirname(target_path))
         root = self._reference_target_root
         if root is None or os.path.commonpath((root, parent)) != root:
@@ -502,7 +502,7 @@ class PosixToPosixHandler(BatchSyncHandler):
                         target.flush()
                         # BSD chflags needs a path. /dev/fd addresses the open staging inode.
                         metadata_target = f"/dev/fd/{fd}" if set_flags is not None else fd
-                        shutil.copystat(source.fileno(), metadata_target)  # type: ignore[arg-type]
+                        shutil.copystat(source.fileno(), metadata_target)  # type: ignore[ty:invalid-argument-type]
                         if set_flags is not None and (flags := getattr(os.fstat(fd), "st_flags", 0)):
                             # Immutable and append-only files cannot be renamed with their flags set.
                             set_flags(f"/dev/fd/{fd}", 0)

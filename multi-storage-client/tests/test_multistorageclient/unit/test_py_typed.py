@@ -39,11 +39,11 @@ if TYPE_CHECKING:
         assert_type(results.get(), ResultMessage)
         assert_type(errors.get(), ErrorInfo | None)
 
-        OperationBatch(OperationType.PROGRESS, [])  # pyright: ignore[reportArgumentType]
-        results.put((OperationType.PROGRESS, "worker", metadata))  # pyright: ignore[reportArgumentType]
-        results.put((OperationType.SYMLINK, "file", metadata))  # pyright: ignore[reportArgumentType]
-        results.put((OperationType.STOP, "worker", None))  # pyright: ignore[reportArgumentType]
-        errors.put(metadata)  # pyright: ignore[reportArgumentType]
+        OperationBatch(OperationType.PROGRESS, [])  # type: ignore[ty:invalid-argument-type]
+        results.put((OperationType.PROGRESS, "worker", metadata))  # type: ignore[ty:invalid-argument-type]
+        results.put((OperationType.SYMLINK, "file", metadata))  # type: ignore[ty:invalid-argument-type]
+        results.put((OperationType.STOP, "worker", None))  # type: ignore[ty:invalid-argument-type]
+        errors.put(metadata)  # type: ignore[ty:invalid-argument-type]
 
 
 def test_py_typed_marker_present():

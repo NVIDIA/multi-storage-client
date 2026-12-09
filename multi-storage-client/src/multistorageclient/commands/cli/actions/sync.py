@@ -16,7 +16,7 @@
 import argparse
 import os
 import sys
-from multiprocessing.util import _run_finalizers  # pyright: ignore[reportAttributeAccessIssue]
+from multiprocessing.util import _run_finalizers  # type: ignore[ty:missing-module-member]
 
 import multistorageclient as msc
 from multistorageclient.types import ExecutionMode, PatternList, PatternType, SymlinkHandling

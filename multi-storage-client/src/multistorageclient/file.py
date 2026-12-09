@@ -781,11 +781,11 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
             self._wait_for_download()
         return self._file.tell()
 
-    def readline(self, size: int = -1) -> Any:
+    def readline(self, size: int | None = -1) -> Any:
         """Read and return one line, limited to ``size`` when non-negative."""
         if self.readable():
             self._wait_for_download()
-        return self._file.readline(size)
+        return self._file.readline(-1 if size is None else size)
 
     def readlines(self, hint: int = -1) -> list[Any]:
         """Read and return all remaining lines."""
@@ -807,8 +807,8 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
     def __exit__(
         self,
         exc_type: type[BaseException] | None,
-        exc_value: BaseException | None,
-        traceback: types.TracebackType | None,
+        exc_val: BaseException | None,
+        exc_tb: types.TracebackType | None,
     ) -> None:
         if exc_type is not None and self._streaming:
             try:
@@ -1100,8 +1100,8 @@ class PosixFile(_ProcessLocalStream, IOBase, IO):
     def __exit__(
         self,
         exc_type: type[BaseException] | None,
-        exc_value: BaseException | None,
-        traceback: types.TracebackType | None,
+        exc_val: BaseException | None,
+        exc_tb: types.TracebackType | None,
     ) -> None:
         self.close()
 

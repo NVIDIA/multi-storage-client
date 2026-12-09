@@ -285,9 +285,9 @@ def test_relative_to():
     # Test 3: TypeError when other is not MultiStoragePath
     path = msc.Path("/home/user/documents")
     with pytest.raises(TypeError, match="object cannot be used as relative base"):
-        path.relative_to("/home/user")  # type: ignore[arg-type]
+        path.relative_to("/home/user")  # type: ignore[ty:invalid-argument-type]
     with pytest.raises(TypeError, match="object cannot be used as relative base"):
-        path.relative_to(Path("/home/user"))  # type: ignore[arg-type]
+        path.relative_to(Path("/home/user"))  # type: ignore[ty:invalid-argument-type]
 
 
 def test_relative_to_remote_storage(file_storage_config):
