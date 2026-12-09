@@ -22,6 +22,7 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -40,6 +41,100 @@ from multistorageclient_rust import (  # pyright: ignore[reportAttributeAccessIs
 )
 
 from .utils import RefreshableTestCredentialsProvider
+
+
+@asynccontextmanager
+async def _s3_without_etag(status="200 OK"):
+    requests = []
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        try:
+            request = (await reader.readuntil(b"\r\n\r\n")).decode()
+            method, path, _ = request.split("\r\n", 1)[0].split()
+            headers = dict(line.lower().split(":", 1) for line in request.split("\r\n")[1:] if ":" in line)
+            body = await reader.readexactly(int(headers.get("content-length", 0)))
+            requests.append((method, path, body))
+            response = b""
+            if method == "POST" and "uploads" in path:
+                response = b"<InitiateMultipartUploadResult><UploadId>test</UploadId></InitiateMultipartUploadResult>"
+            writer.write(
+                f"HTTP/1.1 {status}\r\nContent-Length: {len(response)}\r\nConnection: close\r\n\r\n".encode() + response
+            )
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    async with server:
+        yield f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}", requests
+
+
+def _rust_s3_client(endpoint):
+    return RustClient(
+        configs={"bucket": "test-bucket", "endpoint_url": endpoint, "allow_http": True, "skip_signature": True},
+        retry=RustRetryConfig(attempts=0),
+    )
+
+
+@pytest.mark.parametrize("use_rust", [False, True], ids=["boto3", "rust"])
+@pytest.mark.asyncio
+async def test_batch_put_without_etag(tmp_path, use_rust):
+    payload = b"single request"
+    path = tmp_path / "upload"
+    path.write_bytes(payload)
+    async with _s3_without_etag() as (endpoint, requests):
+        options: dict[str, object] = {"base_path": "test-bucket", "endpoint_url": endpoint, "region_name": "us-east-1"}
+        if use_rust:
+            options["rust_client"] = {"allow_http": True}
+        profile = {
+            "storage_provider": {"type": "s3", "options": options},
+            "credentials_provider": {"type": "S3Credentials", "options": {"access_key": "test", "secret_key": "test"}},
+        }
+        client = StorageClient(StorageClientConfig.from_dict({"profiles": {"s3": profile}}, profile="s3"))
+        await asyncio.to_thread(client.upload_files, ["key"], [str(path)])
+        assert requests == [("PUT", "/test-bucket/key", payload)]
+
+
+@pytest.mark.asyncio
+async def test_s3_put_without_etag_forbidden():
+    async with _s3_without_etag(status="403 Forbidden") as (endpoint, requests):
+        with pytest.raises(RustClientError) as error:
+            await _rust_s3_client(endpoint).put("key", b"body")
+        assert error.value.args[1] == 403
+        assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_s3_multipart_put_without_etag(tmp_path):
+    path = tmp_path / "upload"
+    path.write_bytes(b"part")
+    async with _s3_without_etag() as (endpoint, requests):
+        with pytest.raises(RuntimeError, match="ETag Header missing from response"):
+            await _rust_s3_client(endpoint).upload_multipart_from_file(str(path), "key")
+        assert any(method == "PUT" and "partNumber=" in url for method, url, _ in requests)
+        assert all(method != "POST" or "uploads" in url for method, url, _ in requests)
+
+
+@pytest.mark.parametrize("operation", ["put", "upload", "small_multipart_bytes", "stream"])
+@pytest.mark.asyncio
+async def test_s3_put_without_etag(tmp_path, operation):
+    payload = b"single request"
+    async with _s3_without_etag() as (endpoint, requests):
+        client = _rust_s3_client(endpoint)
+        if operation == "upload":
+            path = tmp_path / "upload"
+            path.write_bytes(payload)
+            assert await client.upload(str(path), "key") == len(payload)
+        elif operation == "small_multipart_bytes":
+            assert await client.upload_multipart_from_bytes("key", payload) == len(payload)
+        elif operation == "stream":
+            writer = client.open_streaming_writer("key")
+            assert writer.write(payload) == len(payload)
+            await asyncio.to_thread(writer.close)
+        else:
+            assert await client.put("key", payload) == len(payload)
+        assert requests == [("PUT", "/test-bucket/key", payload)]
 
 
 @pytest.mark.parametrize(

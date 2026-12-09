@@ -114,6 +114,10 @@ retryable errors, including transfers below the multipart threshold. Missing
 objects and denied access raise ``FileNotFoundError`` and ``PermissionError``.
 For GCS, permission failures during metadata lookup also raise ``PermissionError``.
 
+For single-part S3 uploads, MSC accepts a successful PUT response without an
+``ETag`` header, matching boto3. It sends the object only once in this case.
+Multipart uploads still require each part's ETag to complete the upload.
+
 Batch downloads follow symbolic links and use the target object's size to select
 single-part or multipart transfer, matching individual downloads.
 

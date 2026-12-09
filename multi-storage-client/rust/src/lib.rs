@@ -673,8 +673,7 @@ impl RustClient {
         let attributes = upload_attributes(attributes)?;
 
         future_into_py(py, async move {
-            store
-                .put_opts(&path, payload, attributes.into())
+            upload::put_object(store.as_ref(), &path, payload, attributes)
                 .await
                 .map_err(StorageError::from)?;
             Ok(bytes_written)
@@ -758,8 +757,7 @@ impl RustClient {
         future_into_py(py, async move {
             let data = fs::read(local_path).await.map_err(StorageError::from)?;
             let bytes_uploaded = data.len() as u64;
-            store
-                .put_opts(&remote_path, data.into(), attributes.into())
+            upload::put_object(store.as_ref(), &remote_path, data.into(), attributes)
                 .await
                 .map_err(StorageError::from)?;
             Ok(bytes_uploaded)
@@ -852,8 +850,7 @@ impl RustClient {
         future_into_py(py, async move {
             if data_bytes.len() <= chunksize {
                 let payload = PutPayload::from_bytes(data_bytes);
-                store
-                    .put_opts(&remote_path, payload, attributes.into())
+                upload::put_object(store.as_ref(), &remote_path, payload, attributes)
                     .await
                     .map_err(StorageError::from)?;
                 return Ok(bytes_uploaded);
