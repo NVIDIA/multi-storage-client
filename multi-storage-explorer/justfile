@@ -11,12 +11,12 @@ help:
 # Prepare the toolchain.
 prepare-toolchain:
     # Install JavaScript dependencies.
-    pnpm install
+    npm install
 
 # Start the frontend server.
 start-frontend: prepare-toolchain
     # Start the frontend server.
-    pnpm exec vite dev
+    npm exec -- vite dev
 
 # Start the backend server.
 start-backend:
@@ -26,21 +26,21 @@ start-backend:
 # Run static analysis (format, lint).
 analyze: prepare-toolchain
     # Format + lint.
-    if [[ -z "${CI:-}" ]]; then pnpm exec eslint --fix; else pnpm exec eslint; fi
+    if [[ -z "${CI:-}" ]]; then npm exec -- eslint --fix; else npm exec -- eslint; fi
 
 # Run unit tests.
 run-unit-tests: prepare-toolchain
     # Remove test artifacts.
     rm -rf .reports/unit
     # Run unit tests.
-    pnpm exec vitest run --coverage
+    npm exec -- vitest run --coverage
 
 # Create frontend bundle.
 bundle: prepare-toolchain
     # Remove frontend bundle.
     rm -rf ../multi-storage-client/src/multistorageclient/explorer/static
     # Create frontend bundle.
-    pnpm exec vite build
+    npm exec -- vite build
 
 # Release build.
 build: analyze run-unit-tests bundle
