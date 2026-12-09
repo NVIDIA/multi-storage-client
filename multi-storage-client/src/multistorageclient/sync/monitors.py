@@ -17,11 +17,11 @@ import contextlib
 import logging
 import queue
 import threading
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, assert_never
 
 from ..types import MetadataProvider
 from .progress_bar import ProgressBar
-from .types import EventLike, OperationType, QueueLike
+from .types import ErrorInfo, EventLike, OperationType, QueueLike, ResultMessage
 
 if TYPE_CHECKING:
     from ..client.types import AbstractStorageClient
@@ -42,7 +42,7 @@ class ResultMonitorThread(threading.Thread):
         target_client: "AbstractStorageClient",
         target_path: str,
         progress: ProgressBar,
-        result_queue: QueueLike,
+        result_queue: QueueLike[ResultMessage],
         metadata_provider: MetadataProvider | None = None,
         shutdown_event: EventLike | None = None,
     ):
@@ -70,24 +70,25 @@ class ResultMonitorThread(threading.Thread):
         try:
             while True:
                 try:
-                    op, target_file_path, physical_metadata = self.result_queue.get(timeout=1.0)
+                    message = self.result_queue.get(timeout=1.0)
                 except queue.Empty:
                     self.progress.refresh()
                     continue
 
                 logger.debug(
-                    f"ResultMonitorThread: {op}, target_file_path: {target_file_path}, physical_metadata: {physical_metadata}"
+                    f"ResultMonitorThread: {message[0]}, target_file_path: {message[1]}, physical_metadata: {message[2]}"
                 )
 
-                if op == OperationType.STOP:
+                if message[0] == OperationType.STOP:
                     break
 
-                if op == OperationType.LOG:
-                    logging.getLogger(physical_metadata.name).handle(physical_metadata)
-                elif op == OperationType.PROGRESS:
-                    self.progress.update_transfers(target_file_path, physical_metadata)
+                if message[0] == OperationType.LOG:
+                    logging.getLogger(message[2].name).handle(message[2])
+                elif message[0] == OperationType.PROGRESS:
+                    self.progress.update_transfers(message[1], message[2])
                     self.progress.refresh()
-                elif op == OperationType.ADD:
+                elif message[0] == OperationType.ADD:
+                    _, target_file_path, physical_metadata = message
                     # ADD messages arrive from QueueBackedMetadataProvider (when metadata
                     # provider is configured) or from the worker directly.
                     # Replay add_file on the REAL metadata provider via the saved direct reference,
@@ -99,7 +100,8 @@ class ResultMonitorThread(threading.Thread):
                         self.total_files_added += 1
                         self.total_bytes_added += physical_metadata.content_length
                     self.progress.update_progress()
-                elif op == OperationType.DELETE:
+                elif message[0] == OperationType.DELETE:
+                    _, target_file_path, physical_metadata = message
                     if self._metadata_provider:
                         with self._metadata_provider_lock or contextlib.nullcontext():
                             self._metadata_provider.remove_file(target_file_path)
@@ -107,6 +109,8 @@ class ResultMonitorThread(threading.Thread):
                         self.total_files_deleted += 1
                         self.total_bytes_deleted += physical_metadata.content_length
                     self.progress.update_progress()
+                else:
+                    assert_never(message)
         except Exception as e:
             self.error = e
             self.shutdown_event.set()
@@ -126,13 +130,13 @@ class ErrorMonitorThread(threading.Thread):
 
     def __init__(
         self,
-        error_queue: QueueLike,
+        error_queue: QueueLike[ErrorInfo | None],
         shutdown_event: EventLike,
     ):
         super().__init__(daemon=True)
         self.error_queue = error_queue
         self.shutdown_event = shutdown_event
-        self.errors: list = []
+        self.errors: list[ErrorInfo] = []
         self.error = None
 
     def run(self):

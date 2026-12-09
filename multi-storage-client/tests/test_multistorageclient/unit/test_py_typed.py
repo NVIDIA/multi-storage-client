@@ -14,6 +14,36 @@
 # limitations under the License.
 
 import importlib.resources
+from typing import TYPE_CHECKING, assert_type
+
+# pyright: reportUnnecessaryTypeIgnoreComment=true
+
+if TYPE_CHECKING:
+    from multistorageclient.sync.transfer_progress import TransferSnapshot
+    from multistorageclient.sync.types import ErrorInfo, OperationBatch, OperationType, QueueLike, ResultMessage
+    from multistorageclient.types import ObjectMetadata
+
+    def check_sync_queue_contracts(
+        work: QueueLike[OperationBatch],
+        results: QueueLike[ResultMessage],
+        errors: QueueLike[ErrorInfo | None],
+        metadata: ObjectMetadata,
+        snapshot: TransferSnapshot,
+    ) -> None:
+        work.put(OperationBatch(OperationType.ADD, [(metadata, None)]))
+        results.put((OperationType.ADD, "file", metadata))
+        results.put((OperationType.PROGRESS, "worker", snapshot))
+        results.put((OperationType.STOP, None, None))
+        errors.put(None)
+        assert_type(work.get(), OperationBatch)
+        assert_type(results.get(), ResultMessage)
+        assert_type(errors.get(), ErrorInfo | None)
+
+        OperationBatch(OperationType.PROGRESS, [])  # pyright: ignore[reportArgumentType]
+        results.put((OperationType.PROGRESS, "worker", metadata))  # pyright: ignore[reportArgumentType]
+        results.put((OperationType.SYMLINK, "file", metadata))  # pyright: ignore[reportArgumentType]
+        results.put((OperationType.STOP, "worker", None))  # pyright: ignore[reportArgumentType]
+        errors.put(metadata)  # pyright: ignore[reportArgumentType]
 
 
 def test_py_typed_marker_present():

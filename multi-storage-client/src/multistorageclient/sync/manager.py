@@ -26,7 +26,7 @@ import tempfile
 import threading
 import time
 from multiprocessing.queues import Queue as MultiprocessingQueue
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, assert_never, cast
 
 from ..constants import DEFAULT_SYNC_BATCH_SIZE
 from ..types import DryrunResult, ExecutionMode, SymlinkHandling, SyncError, SyncResult
@@ -35,7 +35,7 @@ from .logging import redirect_sync_logging, worker_logging
 from .monitors import ErrorMonitorThread, ResultMonitorThread
 from .producer import ProducerThread
 from .progress_bar import ProgressBar
-from .types import OperationBatch, OperationType
+from .types import ErrorInfo, OperationBatch, OperationType, QueueLike, ResultMessage
 from .worker import sync_worker_process
 
 if TYPE_CHECKING:
@@ -186,6 +186,10 @@ class SyncManager:
             num_worker_processes, execution_mode, self.source_client, self.target_client
         )
         num_workers = num_worker_processes * num_worker_threads
+
+        file_queue: QueueLike[OperationBatch]
+        result_queue: QueueLike[ResultMessage]
+        error_queue: QueueLike[ErrorInfo | None]
 
         # Create the file and result queues.
         if execution_mode == ExecutionMode.LOCAL:
@@ -508,7 +512,7 @@ class SyncManager:
         if pattern_matcher and pattern_matcher.has_patterns():
             logger.debug(f"Using pattern filtering: {pattern_matcher}")
 
-        file_queue: queue.Queue = queue.Queue()
+        file_queue: queue.Queue[OperationBatch] = queue.Queue()
         shutdown_event = threading.Event()
 
         progress = ProgressBar(desc=f"{description} (dryrun)", show_progress=True, total_items=0)
@@ -561,6 +565,8 @@ class SyncManager:
                         delete_file.write(json.dumps(item.to_dict()) + "\n")
                         total_files_deleted += 1
                         total_bytes_deleted += item.content_length
+                else:
+                    assert_never(batch.operation)
 
         # Wait for the producer thread to finish.
         producer_thread.join()
