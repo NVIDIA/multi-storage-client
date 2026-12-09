@@ -31,8 +31,10 @@ from uuid import uuid4
 
 import xattr
 
+from ..retry import use_circuit_breaker
 from ..types import BatchTransferCallback, ObjectMetadata
 from ..utils import _invoke_batch_transfer, _transfer_notification, safe_makedirs
+from .circuit_breaker import SyncCircuitBreaker
 from .metadata_proxy import QueueBackedMetadataProvider
 from .transfer_progress import TransferProgress
 from .types import ErrorInfo, EventLike, OperationBatch, OperationType, QueueLike
@@ -713,6 +715,7 @@ def sync_worker_process(
     shutdown_event: EventLike,
     temp_dir: str | None = None,
     track_transfers: bool = False,
+    circuit_breaker: SyncCircuitBreaker | None = None,
 ):
     """Worker process that handles file synchronization operations.
 
@@ -728,6 +731,8 @@ def sync_worker_process(
     Local worker processes stage remote-to-remote transfers under the parent-owned
     *temp_dir* so the parent can clean up after terminating them. In-process
     worker threads manage their own per-batch staging directories.
+    Every worker thread's transfers consult *circuit_breaker*, which the sync's
+    worker threads and processes share.
     """
     worker_id = f"process-{os.getpid()}"
     progress = (
@@ -754,6 +759,11 @@ def sync_worker_process(
         )
 
         def _worker_loop(thread_id: str) -> None:
+            scope = circuit_breaker.scope(shutdown_event) if circuit_breaker is not None else None
+            with use_circuit_breaker(scope):
+                _process_batches(thread_id)
+
+        def _process_batches(thread_id: str) -> None:
             while not shutdown_event.is_set():
                 batch = file_queue.get()
 

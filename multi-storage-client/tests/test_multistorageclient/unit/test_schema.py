@@ -479,6 +479,37 @@ def test_validate_posix():
         )
 
 
+def test_validate_sync():
+    default_storage_provider = {"storage_provider": {"type": "s3", "options": {"base_path": "bucket/prefix"}}}
+
+    validate_config({"profiles": {"default": default_storage_provider}, "sync": {}})
+    validate_config(
+        {
+            "profiles": {"default": default_storage_provider},
+            "sync": {
+                "circuit_breaker": {
+                    "enabled": False,
+                    "failure_threshold": 3,
+                    "break_duration": 0.5,
+                    "max_break_duration": 60,
+                    "max_open_duration": 1800,
+                }
+            },
+        }
+    )
+
+    for invalid in (
+        {"unknown": 1},
+        {"circuit_breaker": {"unknown": 1}},
+        {"circuit_breaker": {"failure_threshold": 0}},
+        {"circuit_breaker": {"break_duration": 0}},
+        {"circuit_breaker": {"max_open_duration": -1}},
+        {"circuit_breaker": {"enabled": "yes"}},
+    ):
+        with pytest.raises(RuntimeError):
+            validate_config({"profiles": {"default": default_storage_provider}, "sync": invalid})
+
+
 def test_validate_include():
     default_storage_provider = {"storage_provider": {"type": "s3", "options": {"base_path": "bucket/prefix"}}}
 

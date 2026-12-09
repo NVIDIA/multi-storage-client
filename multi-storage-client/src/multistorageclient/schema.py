@@ -228,6 +228,48 @@ POSIX_SCHEMA = {
     "additionalProperties": False,
 }
 
+SYNC_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "circuit_breaker": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Whether syncs pause every transfer and probe with one when transfers keep failing",
+                    "default": True,
+                },
+                "failure_threshold": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Retryable transfer failures in a row, with no success in between, before the breaker opens",
+                    "default": 5,
+                },
+                "break_duration": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Seconds the breaker stays open before the first probe, doubling after each failed probe",
+                    "default": 10,
+                },
+                "max_break_duration": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Longest wait between probes, in seconds",
+                    "default": 30,
+                },
+                "max_open_duration": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "description": "Seconds the breaker may stay open before the sync fails",
+                    "default": 900,
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    "additionalProperties": False,
+}
+
 CONFIG_SCHEMA = {
     "type": "object",
     "properties": {
@@ -254,6 +296,7 @@ CONFIG_SCHEMA = {
             },
         },
         "posix": POSIX_SCHEMA,
+        "sync": SYNC_SCHEMA,
     },
     "additionalProperties": False,
 }
