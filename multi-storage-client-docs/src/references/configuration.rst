@@ -578,7 +578,7 @@ Options: See parameters in :py:class:`multistorageclient.providers.huggingface.H
 .. note::
 
    The HuggingFace provider leverages HuggingFace Hub's built-in transfer mechanisms
-   for optimal performance. The HuggingFace SDK (0.34.4) does not provide API-level
+   for optimal performance. The HuggingFace SDK does not provide API-level
    control over the underlying data transfer mechanisms, instead allowing configuration
    through environment variables. MSC does not manipulate these variables to maintain
    debuggability and avoid conflicts in multi-threaded/multi-processing setups.
@@ -589,11 +589,9 @@ Options: See parameters in :py:class:`multistorageclient.providers.huggingface.H
    for efficient data transfer. Users can disable this behavior by setting
    ``HF_HUB_DISABLE_XET=1``.
 
-   Alternatively, users can set ``HF_HUB_ENABLE_HF_TRANSFER=1`` to use
-   `hf_transfer <https://github.com/huggingface/hf_transfer>`_. Based on our
-   performance evaluation, ``hf_xet`` provides optimal performance for download
-   operations, while ``hf_transfer`` provides optimal performance for upload
-   operations.
+   Set ``HF_XET_HIGH_PERFORMANCE=1`` to enable Xet's high-performance mode.
+   Hugging Face Hub 2.x no longer supports ``hf_transfer`` and ignores
+   ``HF_HUB_ENABLE_HF_TRANSFER``.
 
    For detailed configuration instructions, see the `HuggingFace documentation <https://huggingface.co/docs/huggingface_hub/en/guides/download#faster-downloads>`_.
 

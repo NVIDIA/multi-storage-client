@@ -44,6 +44,16 @@ The ``aistore`` extra installs AIStore Python SDK 2.x. Both the native AIStore p
 and the S3-compatible AIStore provider (``ais_s3``) use this SDK. For the S3-compatible provider,
 install both extras with ``pip install "multi-storage-client[aistore,boto3]"``.
 
+The ``huggingface`` extra installs Hugging Face Hub 2.6 or later within the 2.x series.
+Transfers use the Hub SDK's Xet integration. The legacy ``hf_transfer`` package is no longer
+supported, and ``HF_HUB_ENABLE_HF_TRANSFER`` is ignored. Use ``HF_XET_HIGH_PERFORMANCE=1``
+to enable Xet's high-performance mode.
+
+MSC retries Hugging Face transport failures for reads and metadata requests. If an upload,
+copy, or delete loses its connection or times out, the operation may already have succeeded.
+MSC reports the failure without automatically replaying the mutation. Check the repository
+state before trying again.
+
 MSC also implements adapters to let higher-level libraries like fsspec or PyTorch work wth the MSC.
 Likewise, there are extras for each higher level library.
 

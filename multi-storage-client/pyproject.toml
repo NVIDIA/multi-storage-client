@@ -93,8 +93,7 @@ google-cloud-storage = [
     "google-cloud-storage>=3.2,<4"
 ]
 huggingface = [
-    "huggingface_hub>=0.34.4,<1",
-    "hf_transfer>=0.1.9"
+    "huggingface_hub>=2.6,<3"
 ]
 oci = [
     "oci>=2.184.1,<3"
