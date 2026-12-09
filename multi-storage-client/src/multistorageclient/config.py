@@ -104,6 +104,7 @@ CREDENTIALS_PROVIDER_MAPPING = {
     "GoogleServiceAccountCredentialsProvider": "GoogleServiceAccountCredentialsProvider",
     "HuggingFaceCredentials": "HuggingFaceCredentialsProvider",
     "FileBasedCredentials": "FileBasedCredentialsProvider",
+    "SPIFFETokenExchangeCredentials": "SPIFFETokenExchangeCredentialsProvider",
 }
 
 
@@ -795,12 +796,13 @@ class StorageClientConfigLoader:
             cls = import_class(class_name, module_name, PACKAGE_NAME)
 
         # Propagate storage provider options to credentials provider since they may be
-        # required by some credentials providers to scope the credentials.
+        # required by some credentials providers to scope the credentials. Providers can
+        # opt out when their options configure a separate service.
         import inspect
 
         init_params = list(inspect.signature(cls.__init__).parameters)[1:]  # skip 'self'
         options = credentials_provider_dict.get("options", {})
-        if storage_options:
+        if storage_options and getattr(cls, "_inherit_storage_options", True):
             for storage_provider_option in storage_options:
                 if storage_provider_option in init_params and storage_provider_option not in options:
                     options[storage_provider_option] = storage_options[storage_provider_option]

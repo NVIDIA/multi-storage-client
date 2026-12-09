@@ -100,6 +100,10 @@ Providers
    :members:
    :undoc-members:
 
+.. automodule:: multistorageclient.providers.spiffe
+   :members:
+   :undoc-members:
+
 .. automodule:: multistorageclient.providers.azure
    :members:
    :undoc-members:

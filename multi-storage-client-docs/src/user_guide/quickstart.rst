@@ -120,6 +120,18 @@ uncertain or another writer has changed it, leave it untouched and reconcile
 with that writer. MSC's AIStore provider does not support conditional PUT or
 DELETE for this recovery; an ETag check alone cannot prevent a concurrent change.
 
+Workload identity authentication
+================================
+
+For AIStore workloads using a SPIFFE Workload API, install
+``multi-storage-client[aistore,spiffe]`` and configure the
+``SPIFFETokenExchangeCredentials`` credential provider. It fetches a JWT-SVID,
+exchanges it for a service token, and renews it on demand before expiry. AIStore
+clients refresh expiring credentials on each request, including clients reused by
+shortcuts.
+Set the exchange endpoint, its SPIFFE audience, and the target service audience
+as shown in :doc:`/references/configuration`. Keep certificate verification enabled.
+
 Dictionary-Based
 ================
 
