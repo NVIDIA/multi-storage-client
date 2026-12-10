@@ -730,7 +730,7 @@ class MultiStoragePath:
         Not supported for remote storage paths.
         """
         if self._storage_client.is_default_profile():
-            return Path(self._internal_path).walk(top_down, on_error, follow_symlinks)  # pyright: ignore[reportAttributeAccessIssue]
+            return Path(self._internal_path).walk(top_down, on_error, follow_symlinks)  # type: ignore[ty:missing-attribute]
         raise NotImplementedError("MultiStoragePath.walk() is unsupported for remote storage paths")
 
     # Creating files and directories

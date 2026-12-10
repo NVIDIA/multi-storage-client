@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import builtins
 import os
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Sequence
@@ -112,7 +113,7 @@ class AbstractStorageClient(ABC):
 
     @property
     @abstractmethod
-    def replicas(self) -> list[AbstractStorageClient]:
+    def replicas(self) -> builtins.list[AbstractStorageClient]:
         """
         :return: List of replica storage clients, sorted by read priority.
         """
@@ -248,7 +249,7 @@ class AbstractStorageClient(ABC):
         pattern: str,
         include_url_prefix: bool = False,
         attribute_filter_expression: str | None = None,
-    ) -> list[str]:
+    ) -> builtins.list[str]:
         """
         Matches and retrieves a list of object keys in the storage provider that match the specified pattern.
 
@@ -438,7 +439,7 @@ class AbstractStorageClient(ABC):
         execution_mode: ExecutionMode = ExecutionMode.LOCAL,
         patterns: PatternList | None = None,
         preserve_source_attributes: bool = False,
-        source_files: list[str] | None = None,
+        source_files: builtins.list[str] | None = None,
         ignore_hidden: bool = True,
         commit_metadata: bool = True,
         dryrun: bool = False,

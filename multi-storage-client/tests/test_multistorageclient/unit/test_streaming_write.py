@@ -22,7 +22,7 @@ import os
 import pickle
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import replace
 from typing import Any, cast
@@ -57,7 +57,7 @@ OPTIONS = StreamingWriterOptions(part_size_bytes=PART, max_inflight_parts=2)
 
 
 @contextmanager
-def _streaming_bucket() -> Iterator[tuple[tempdatastore.TemporaryAWSS3Bucket, StorageClient]]:
+def _streaming_bucket() -> Generator[tuple[tempdatastore.TemporaryAWSS3Bucket, StorageClient], None, None]:
     with tempdatastore.TemporaryAWSS3Bucket(enable_rust_client=True) as bucket:
         profile = bucket.profile_config_dict()
         client = StorageClient(StorageClientConfig.from_dict({"profiles": {"stream": profile}}, profile="stream"))
@@ -254,7 +254,7 @@ def test_streaming_rejects_unsupported_providers():
             **options, credentials_provider=StaticAISCredentialProvider(token="t"), rust_client=dict(rust_client)
         ).open_streaming_writer("key", None, OPTIONS)
     with pytest.raises(NotImplementedError, match="directory bucket"):
-        S3StorageProvider(**{**options, "base_path": "b--x-s3"}, rust_client=dict(rust_client)).open_streaming_writer(
+        S3StorageProvider(**{**options, "base_path": "b--x-s3"}, rust_client=dict(rust_client)).open_streaming_writer(  # type: ignore[ty:invalid-argument-type]
             "key", None, OPTIONS
         )
 
@@ -411,7 +411,7 @@ def test_streaming_writer_rejects_pickling_and_other_processes():
 def test_streaming_write_in_child_processes():
     with _streaming_bucket() as (_, client):
         client.write("warmup", b"parent uses the client first")
-        config_dict = {"profiles": {"stream": client._config._config_dict["profiles"]["stream"]}}  # pyright: ignore
+        config_dict = {"profiles": {"stream": client._config._config_dict["profiles"]["stream"]}}  # type: ignore[ty:not-subscriptable]
         spawn = multiprocessing.get_context("spawn")
         spawned = [(f"spawn-{i}.bin", PART + i) for i in range(2)]
         forked = [(f"fork-{i}.bin", PART + i) for i in range(2)]
@@ -464,7 +464,7 @@ def test_streaming_dcp_and_torch_save_roundtrip():
 
     with _streaming_bucket() as (bucket, client):
         config.setup_msc_config(
-            config_dict={"profiles": {"stream": client._config._config_dict["profiles"]["stream"]}}  # pyright: ignore
+            config_dict={"profiles": {"stream": client._config._config_dict["profiles"]["stream"]}}  # type: ignore[ty:not-subscriptable]
         )
         torch.manual_seed(0)
         model = _Model()

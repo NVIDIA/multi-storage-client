@@ -36,7 +36,7 @@ import subprocess
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Final, cast
+from typing import Any, Final
 
 from multistorageclient_scripts import cli
 from multistorageclient_scripts.utils import argparse_extensions
@@ -210,7 +210,7 @@ def compare_manifests(base: ContractManifest, head: ContractManifest) -> list[Co
     return issues
 
 
-def func(arguments: Arguments) -> argparse_extensions.CommandFunction.ExitCode:
+def func(arguments: Arguments) -> argparse_extensions.ExitCode:
     """
     Run the CLI command against the configured base and head revisions.
     """
@@ -238,11 +238,7 @@ def func(arguments: Arguments) -> argparse_extensions.CommandFunction.ExitCode:
     return 1
 
 
-argparse_extensions.set_command_function(
-    parser=PARSER,
-    arguments_type=Arguments,
-    func=cast(argparse_extensions.CommandFunction[Arguments], func),
-)
+argparse_extensions.set_command_function(parser=PARSER, arguments_type=Arguments, func=func)
 
 
 def _extract_module_manifest(module_path: pathlib.Path) -> ModuleManifest:

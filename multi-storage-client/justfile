@@ -43,7 +43,7 @@ analyze: prepare-toolchain
     # Lint.
     if [[ -z "${CI:-}" ]]; then ruff check --fix; else ruff check --output-file .reports/ruff.json --output-format gitlab; fi
     # Type check.
-    uv run pyright
+    if [[ -z "${CI:-}" ]]; then uv run ty check --fix; else uv run ty check; fi
 
 # Stop storage systems.
 stop-storage-systems:

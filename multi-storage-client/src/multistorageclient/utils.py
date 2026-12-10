@@ -23,7 +23,7 @@ import os
 import re
 import shutil
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
@@ -68,7 +68,7 @@ def _invoke_batch_transfer(
 @contextmanager
 def _transfer_notification(
     transfer_callback: BatchTransferCallback | None, source_path: str, destination_path: str
-) -> Iterator[None]:
+) -> Generator[None, None, None]:
     """Notify an observer without letting callback exceptions change transfer results."""
 
     def notify(state: TransferState) -> None:

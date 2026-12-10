@@ -401,7 +401,7 @@ class HuggingFaceStorageProvider(BaseStorageProvider):
 
         return self._translate_errors(_invoke_api, "PUT", self._repository_id, path)
 
-    def _get_object(self, path: str, byte_range: Range | None = None) -> bytes:
+    def _get_object(self, path: str, byte_range: Range | None = None) -> bytes:  # type: ignore[ty:incompatible-method-override]
         """
         Retrieves an object from the HuggingFace repository.
 

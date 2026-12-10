@@ -24,6 +24,7 @@ from typing import IO, Any, ClassVar, TypeVar
 
 import boto3
 import botocore
+import botocore.config
 from boto3.exceptions import S3UploadFailedError
 from boto3.s3.transfer import TransferConfig
 from botocore.credentials import RefreshableCredentials
@@ -460,7 +461,7 @@ class S3StorageProvider(BaseStorageProvider):
             options["verify"] = self._verify
 
         if self._signature_version:
-            signature_config = botocore.config.Config(  # pyright: ignore[reportAttributeAccessIssue]
+            signature_config = botocore.config.Config(
                 signature_version=botocore.UNSIGNED
                 if self._signature_version == "UNSIGNED"
                 else self._signature_version

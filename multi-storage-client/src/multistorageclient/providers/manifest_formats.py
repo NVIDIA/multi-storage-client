@@ -90,8 +90,8 @@ class ParquetManifestFormatHandler(ManifestFormatHandler):
         return ".parquet"
 
     def write_part(self, object_metadata: list[ObjectMetadata]) -> bytes:
-        import pyarrow as pa  # type: ignore
-        import pyarrow.parquet as pq  # type: ignore
+        import pyarrow as pa
+        import pyarrow.parquet as pq
 
         data = {
             "key": [m.key for m in object_metadata],
@@ -107,7 +107,7 @@ class ParquetManifestFormatHandler(ManifestFormatHandler):
         return buf.getvalue()
 
     def read_part(self, content: bytes) -> list[ObjectMetadata]:
-        import pyarrow.parquet as pq  # type: ignore
+        import pyarrow.parquet as pq
         from dateutil.parser import isoparse
 
         buf = io.BytesIO(content)

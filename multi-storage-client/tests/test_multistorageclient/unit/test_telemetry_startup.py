@@ -76,7 +76,7 @@ def test_startup_timeout_cleans_up_and_allows_retry(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(context.Process, "start", original_process_start)
     monkeypatch.setattr(telemetry, "_MANAGER_START_TIMEOUT_SECONDS", 60.0)
     resources = telemetry.init(mode=telemetry.TelemetryMode.SERVER, address=("127.0.0.1", 0))
-    healthy_manager = resources._manager  # pyright: ignore [reportAttributeAccessIssue]
+    healthy_manager = resources._manager  # type: ignore[ty:missing-attribute]
     try:
         assert healthy_manager._process.is_alive()
         assert resources is telemetry.init(mode=telemetry.TelemetryMode.SERVER, address=("127.0.0.1", 0))

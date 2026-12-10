@@ -251,14 +251,14 @@ def add_argument_partial(
 
 
 T = TypeVar("T", bound=Arguments, contravariant=True)  # noqa: PLC0105
+ExitCode = str | int | None
 
 
+# TODO: Switch to `CommandFunction[T](Protocol)` once on Python 3.12+.
 class CommandFunction(Protocol[T]):
     """
     Command function.
     """
-
-    ExitCode = str | int | None
 
     def __call__(self, arguments: T) -> ExitCode: ...
 

@@ -4,7 +4,7 @@
 import logging
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from logging.handlers import QueueHandler
 from typing import Any, cast
@@ -27,7 +27,7 @@ def _msc_loggers() -> list[logging.Logger]:
 
 
 @contextmanager
-def redirect_sync_logging(enabled: bool = True) -> Iterator[None]:
+def redirect_sync_logging(enabled: bool = True) -> Generator[None, None, None]:
     """Share one console redirection across overlapping interactive syncs, restoring it after the last exit."""
     if not enabled:
         yield
@@ -63,7 +63,7 @@ class _ResultQueueHandler(QueueHandler):
 
 
 @contextmanager
-def worker_logging(result_queue: QueueLike[ResultMessage]) -> Iterator[None]:
+def worker_logging(result_queue: QueueLike[ResultMessage]) -> Generator[None, None, None]:
     """Send spawned workers' MSC logs to the process that owns the progress display."""
     loggers = _msc_loggers()
     original = [(logger, logger.handlers, logger.propagate) for logger in loggers]

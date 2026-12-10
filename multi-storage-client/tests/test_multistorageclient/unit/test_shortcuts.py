@@ -193,7 +193,7 @@ def test_list_rejects_removed_follow_symlinks_parameter(file_storage_config):
     with tempfile.TemporaryDirectory() as tempdir:
         url = f"{MSC_PROTOCOL}__filesystem__{tempdir}"
         with pytest.raises(TypeError):
-            list(msc.list(url, follow_symlinks=True))  # type: ignore[call-arg]
+            list(msc.list(url, follow_symlinks=True))  # type: ignore[ty:unknown-argument]
 
 
 def test_list_symlink_handling(file_storage_config):
@@ -239,7 +239,7 @@ def test_list_recursive_rejects_removed_follow_symlinks_parameter(file_storage_c
     with tempfile.TemporaryDirectory() as tempdir:
         url = f"{MSC_PROTOCOL}__filesystem__{tempdir}"
         with pytest.raises(TypeError):
-            list(msc.list_recursive(url, follow_symlinks=True))  # type: ignore[call-arg]
+            list(msc.list_recursive(url, follow_symlinks=True))  # type: ignore[ty:unknown-argument]
 
 
 def test_list_recursive_symlink_handling_and_patterns(file_storage_config):
@@ -1255,7 +1255,7 @@ def test_msc_list_with_attribute_filter_expression(
             # Create test files with attributes
             for test_file in test_files:
                 file_path = f"{MSC_PROTOCOL}test/{base_path}/{test_file['name']}"
-                msc.write(file_path, test_content, attributes=test_file["attributes"])
+                msc.write(file_path, test_content, attributes=test_file["attributes"])  # type: ignore[ty:invalid-argument-type]
 
             # Test equality filter
             results = list(
@@ -1366,7 +1366,7 @@ def test_msc_list_show_attributes(
             # Create test files with attributes
             for test_file in test_files:
                 file_path = f"{MSC_PROTOCOL}test/{base_path}/{test_file['name']}"
-                msc.write(file_path, test_content, attributes=test_file["attributes"])
+                msc.write(file_path, test_content, attributes=test_file["attributes"])  # type: ignore[ty:invalid-argument-type]
 
             # Test list without show attribute flag
             results = list(msc.list(f"{MSC_PROTOCOL}test/{base_path}"))
@@ -1451,7 +1451,7 @@ def test_msc_glob_with_attribute_filter_expression(
             # Create test files with attributes
             for test_file in test_files:
                 file_path = f"{MSC_PROTOCOL}test/{test_file['path']}"
-                msc.write(file_path, test_content, attributes=test_file["attributes"])
+                msc.write(file_path, test_content, attributes=test_file["attributes"])  # type: ignore[ty:invalid-argument-type]
 
             # Test glob with equality filter - find all gpt models
             results = msc.glob(
@@ -1531,7 +1531,7 @@ def test_fork_safety_cache_and_locks_reinitialized(file_storage_config):
     def dummy_telemetry_provider():
         return None
 
-    msc.set_telemetry_provider(dummy_telemetry_provider)  # type: ignore
+    msc.set_telemetry_provider(dummy_telemetry_provider)
     assert msc.get_telemetry_provider() is dummy_telemetry_provider
 
     # Create a storage client in the parent process

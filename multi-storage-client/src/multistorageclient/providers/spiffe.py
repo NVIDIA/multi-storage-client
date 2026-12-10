@@ -12,13 +12,23 @@ import urllib.parse
 import urllib.request
 import weakref
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, TypedDict
 
 from spiffe import WorkloadApiClient
 
 from ..types import Credentials, CredentialsProvider
 
 _PROVIDERS: weakref.WeakSet["SPIFFETokenExchangeCredentialsProvider"] = weakref.WeakSet()
+
+
+class _SPIFFEOptions(TypedDict):
+    token_endpoint: str
+    audience: str
+    spiffe_audience: str
+    socket_path: str | None
+    ca_cert: str | None
+    timeout: float
+    refresh_margin: float
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -65,7 +75,7 @@ class SPIFFETokenExchangeCredentialsProvider(CredentialsProvider):
             raise ValueError("audience and spiffe_audience must be nonempty")
         if not math.isfinite(timeout) or timeout <= 0 or not math.isfinite(refresh_margin) or refresh_margin < 0:
             raise ValueError("timeout must be positive and refresh_margin must be nonnegative and finite")
-        self._options = {
+        self._options: _SPIFFEOptions = {
             "token_endpoint": token_endpoint,
             "audience": audience,
             "spiffe_audience": spiffe_audience,
@@ -138,7 +148,7 @@ class SPIFFETokenExchangeCredentialsProvider(CredentialsProvider):
             self._refresh_at = started + lifetime - min(options["refresh_margin"], lifetime / 5)
 
     def __getstate__(self) -> dict[str, Any]:
-        return self._options.copy()
+        return dict(self._options)
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         self.__init__(**state)

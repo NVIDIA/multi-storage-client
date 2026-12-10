@@ -81,13 +81,14 @@ def test_reference_sync_checks_preserved_symlink_target(tmp_path, monkeypatch, l
     inventory._files[key].symlink_target = link_target
     dest = tmp_path / "chosen"
     target, prefix = resolve_storage_client(str(dest))
-    kwargs = {"target_path": prefix, "num_worker_processes": 1, "symlink_handling": SymlinkHandling.PRESERVE}
     if allowed:
-        target.sync_from(source, **kwargs)
+        target.sync_from(source, target_path=prefix, num_worker_processes=1, symlink_handling=SymlinkHandling.PRESERVE)
         assert (dest / key).readlink().as_posix() == link_target
     else:
         with pytest.raises(RuntimeError, match="escapes POSIX destination"):
-            target.sync_from(source, **kwargs)
+            target.sync_from(
+                source, target_path=prefix, num_worker_processes=1, symlink_handling=SymlinkHandling.PRESERVE
+            )
         assert not (dest / key).is_symlink()
 
 

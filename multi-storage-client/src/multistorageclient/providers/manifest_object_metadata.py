@@ -63,7 +63,7 @@ class ManifestObjectMetadata(ObjectMetadata):
         """
         # Check if obj_metadata already has physical_path (for forward compatibility)
         final_physical_path: str
-        if hasattr(obj_metadata, "physical_path") and obj_metadata.physical_path is not None:  # type: ignore
+        if hasattr(obj_metadata, "physical_path") and obj_metadata.physical_path is not None:
             final_physical_path = obj_metadata.physical_path  # type: ignore
         elif physical_path is not None:
             final_physical_path = physical_path

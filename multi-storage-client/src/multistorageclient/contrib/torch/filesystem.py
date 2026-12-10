@@ -127,7 +127,7 @@ class MultiStorageFileSystemReader(FileSystemReader):
 
             # prefetch objects
             urls = [cast(MultiStoragePath, self.path) / rel_path for rel_path, _ in per_file.items()]
-            _prefetch_objects(self.fs, urls, self.thread_count)
+            _prefetch_objects(cast(MultiStorageFileSystem, self.fs), urls, self.thread_count)
 
         return super().read_data(plan, planner)
 

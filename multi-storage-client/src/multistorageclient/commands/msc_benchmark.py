@@ -279,9 +279,9 @@ class BenchmarkRunner:
             file_tests_dir: Path to the directory to be used for upload_file/download_file test
         """
         self.storage_client = storage_client
-        self.test_sizes = test_sizes or DEFAULT_CONFIG["test_object_sizes"]
-        self.processes = processes or DEFAULT_CONFIG["processes"]
-        self.threads = threads or DEFAULT_CONFIG["threads"]
+        self.test_sizes: dict[str, int] = test_sizes or DEFAULT_CONFIG["test_object_sizes"]  # type: ignore[ty:invalid-assignment]
+        self.processes: list[int] = processes or DEFAULT_CONFIG["processes"]  # type: ignore[ty:invalid-assignment]
+        self.threads: list[int] = threads or DEFAULT_CONFIG["threads"]  # type: ignore[ty:invalid-assignment]
         self.prefix = prefix
         self.include_file_tests = include_file_tests
         self.file_tests_dir = file_tests_dir
@@ -420,7 +420,7 @@ class BenchmarkRunner:
             response_times = manager.list()
             object_sizes = manager.list()
 
-            metrics = PerformanceMetrics(start_times, end_times, response_times, object_sizes)  # type: ignore
+            metrics = PerformanceMetrics(start_times, end_times, response_times, object_sizes)
 
             # Split files into batches for each process
             batch_size = num_objects // processes + 1

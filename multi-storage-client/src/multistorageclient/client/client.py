@@ -76,7 +76,7 @@ class StorageClient(AbstractStorageClient):
         return self._delegate
 
     @property
-    def _config(self) -> StorageClientConfig:
+    def _config(self) -> StorageClientConfig:  # type: ignore[ty:incompatible-property-override]
         """
         :return: The configuration for the underlying storage client.
         """
@@ -90,9 +90,9 @@ class StorageClient(AbstractStorageClient):
         return self._delegate._storage_provider
 
     @_storage_provider.setter
-    def _storage_provider(self, value: StorageProvider) -> None:
+    def _storage_provider(self, value: StorageProvider | None) -> None:
         """Allow mutation of storage provider for testing purposes."""
-        if isinstance(self._delegate, SingleStorageClient):
+        if isinstance(self._delegate, SingleStorageClient) and value is not None:
             self._delegate._storage_provider = value
 
     @property
@@ -105,9 +105,12 @@ class StorageClient(AbstractStorageClient):
     @_metadata_provider.setter
     def _metadata_provider(self, value: MetadataProvider | None) -> None:
         """Allow mutation of metadata provider for DSS compatibility."""
-        if isinstance(self._delegate, CompositeStorageClient) and value is None:
-            raise ValueError("CompositeStorageClient requires a metadata_provider for routing decisions.")
-        self._delegate._metadata_provider = value  # type: ignore[assignment]
+        if isinstance(self._delegate, CompositeStorageClient):
+            if value is None:
+                raise ValueError("CompositeStorageClient requires a metadata_provider for routing decisions.")
+            self._delegate._metadata_provider = value
+        else:
+            self._delegate._metadata_provider = value
 
     @property
     def _metadata_provider_lock(self):
@@ -124,21 +127,21 @@ class StorageClient(AbstractStorageClient):
         self._delegate._metadata_provider_lock = value
 
     @property
-    def _credentials_provider(self):
+    def _credentials_provider(self):  # type: ignore[ty:incompatible-property-override]
         """
         :return: The credentials provider for the underlying storage client.
         """
         return self._delegate._credentials_provider
 
     @property
-    def _retry_config(self):
+    def _retry_config(self):  # type: ignore[ty:incompatible-property-override]
         """
         :return: The retry configuration for the underlying storage client.
         """
         return self._delegate._retry_config
 
     @property
-    def _cache_manager(self):
+    def _cache_manager(self):  # type: ignore[ty:incompatible-property-override]
         """
         :return: The cache manager for the underlying storage client.
         """

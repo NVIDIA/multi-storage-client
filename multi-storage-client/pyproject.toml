@@ -179,13 +179,6 @@ include = [
     { path = "src/multistorageclient/explorer/static/**/*", format = "wheel" }
 ]
 
-[tool.pyright]
-include = [
-    "src",
-    "tests"
-]
-typeCheckingMode = "basic"
-
 [tool.pytest.ini_options]
 addopts = [
     "--import-mode=importlib"
@@ -211,4 +204,10 @@ ignore = [
     "B017",
     "BLE001",
     "TRY002"
+]
+
+[tool.ty.src]
+include = [
+    "src",
+    "tests"
 ]

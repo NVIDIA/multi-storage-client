@@ -486,7 +486,7 @@ def test_object_file_append_removes_staging_file_when_upload_fails(tmp_path):
     staging_path = tmp_path / "staging.bin"
 
     object_file = ObjectFile(storage_client=storage_client, remote_path="object", mode="ab")
-    object_file._generate_temp_file_path = lambda: str(staging_path)  # type: ignore
+    object_file._generate_temp_file_path = lambda: str(staging_path)
     object_file.write(b"appended")
 
     with pytest.raises(RuntimeError, match="upload failed"):
@@ -570,7 +570,7 @@ def test_object_file_failed_download_cleans_owned_staging_state(tmp_path, monkey
                 object_file.read()
             assert str(exc.value.__cause__) == "download failed"
         else:
-            object_file._generate_temp_file_path = lambda: str(staging_path)  # type: ignore
+            object_file._generate_temp_file_path = lambda: str(staging_path)
             object_file.write(b"appended")
             with pytest.raises(RuntimeError, match="download failed"):
                 object_file.close()

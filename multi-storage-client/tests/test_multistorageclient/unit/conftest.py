@@ -162,7 +162,7 @@ def telemetry_server(monkeypatch):
                 raise
 
         resources = telemetry.init(mode=telemetry.TelemetryMode.SERVER, address=("127.0.0.1", 0))
-        manager = resources._manager  # pyright: ignore [reportAttributeAccessIssue]
+        manager = resources._manager  # type: ignore[ty:missing-attribute]
         try:
             yield resources, manager.address
         finally:

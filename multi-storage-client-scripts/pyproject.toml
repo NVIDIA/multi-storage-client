@@ -41,5 +41,11 @@ testpaths = [
 [tool.ruff]
 extend = "../pyproject.toml"
 
+[tool.ty.src]
+include = [
+    "src",
+    "tests"
+]
+
 [tool.uv.build-backend]
 module-name = "multistorageclient_scripts"

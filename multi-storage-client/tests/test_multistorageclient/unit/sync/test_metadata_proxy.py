@@ -241,7 +241,7 @@ def test_sync_overwrite_preserves_physical_path(temp_data_store_type: type[tempd
         target_client.commit_metadata()
         assert target_client.read(file_key) == original_content
 
-        original_physical = target_client._metadata_provider.realpath(file_key).physical_path
+        original_physical = target_client._metadata_provider.realpath(file_key).physical_path  # type: ignore[ty:missing-union-attribute]
 
         source_client.write(file_key, updated_content)
 
@@ -251,7 +251,7 @@ def test_sync_overwrite_preserves_physical_path(temp_data_store_type: type[tempd
             "After sync overwrite, reading the file must return the new content, not stale data"
         )
 
-        new_physical = target_client._metadata_provider.realpath(file_key).physical_path
+        new_physical = target_client._metadata_provider.realpath(file_key).physical_path  # type: ignore[ty:missing-union-attribute]
         assert new_physical != original_physical, "Physical path must change on overwrite to avoid stale reads"
 
 

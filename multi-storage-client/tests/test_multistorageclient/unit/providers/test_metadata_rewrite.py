@@ -299,12 +299,12 @@ def test_uuid_metadata_provider(temp_data_store_type: type[tempdatastore.Tempora
 
         # At this point, the metadata provider should return DELETED state for this path
         # Test the soft delete behavior
-        resolved = storage_client._metadata_provider.realpath(test_file_path)
+        resolved = storage_client._metadata_provider.realpath(test_file_path)  # type: ignore[ty:missing-union-attribute]
         assert resolved.state == ResolvedPathState.DELETED
 
         # Test that overwrite protection works with deleted files
         # The UuidMetadataProvider doesn't allow overwrites by default
-        assert not storage_client._metadata_provider.allow_overwrites()
+        assert not storage_client._metadata_provider.allow_overwrites()  # type: ignore[ty:missing-union-attribute]
 
         # Attempt to write to the deleted file - this should raise FileExistsError
         # because the file was previously deleted and overwrites are not allowed
@@ -317,9 +317,9 @@ def test_uuid_metadata_provider(temp_data_store_type: type[tempdatastore.Tempora
         overwrite_provider._allow_overwrites = True  # Enable overwrites
 
         # Copy the state from the original provider
-        overwrite_provider._path_to_uuid = storage_client._metadata_provider._path_to_uuid.copy()
-        overwrite_provider._uuid_to_info = storage_client._metadata_provider._uuid_to_info.copy()
-        overwrite_provider._deleted_files = storage_client._metadata_provider._deleted_files.copy()
+        overwrite_provider._path_to_uuid = storage_client._metadata_provider._path_to_uuid.copy()  # type: ignore[ty:missing-attribute]
+        overwrite_provider._uuid_to_info = storage_client._metadata_provider._uuid_to_info.copy()  # type: ignore[ty:missing-attribute]
+        overwrite_provider._deleted_files = storage_client._metadata_provider._deleted_files.copy()  # type: ignore[ty:missing-attribute]
 
         # Replace the provider temporarily
         original_provider = storage_client._metadata_provider
@@ -335,7 +335,7 @@ def test_uuid_metadata_provider(temp_data_store_type: type[tempdatastore.Tempora
             assert storage_client.read(test_file_path) == test_content_new
 
             # Verify the file is no longer marked as deleted
-            resolved = storage_client._metadata_provider.realpath(test_file_path)
+            resolved = storage_client._metadata_provider.realpath(test_file_path)  # type: ignore[ty:missing-union-attribute]
             assert resolved.state == ResolvedPathState.EXISTS
         finally:
             # Restore original provider

@@ -422,7 +422,7 @@ async def preview_file(request: PreviewRequest):
                     raise e
 
             # Determine file type based on content_type and extension
-            content_type = (file_info.get("content_type") or "").lower()
+            content_type = str(file_info.get("content_type") or "").lower()
             file_ext = file_info["name"].lower().split(".")[-1] if "." in file_info["name"] else ""
 
             # Check if it's an image

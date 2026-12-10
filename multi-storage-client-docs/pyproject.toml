@@ -15,5 +15,10 @@ dependencies = [
 [tool.ruff]
 extend = "../pyproject.toml"
 
+[tool.ty.src]
+include = [
+    "src"
+]
+
 [tool.uv]
 package = false
