@@ -37,7 +37,7 @@ impl ResolvedConfig {
     ///
     /// # Errors
     /// Returns an error for missing profiles, unsupported schemes, relative paths,
-    /// malformed encodings, or traversal segments.
+    /// malformed encodings, backslashes in the decoded path, or traversal segments.
     pub fn resolve(&self, input: &str) -> Result<ResolvedUrl, ConfigError> {
         if owns_python_scheme(&self.python_schemes, input) {
             return Err(ConfigError::new(
@@ -226,6 +226,12 @@ fn checked_key(raw: &str, is_url: bool) -> Result<crate::ObjectPath, ConfigError
         return Err(ConfigError::new(
             "/url/key",
             "key contains a literal or encoded traversal segment",
+        ));
+    }
+    if decoded.contains('\\') {
+        return Err(ConfigError::new(
+            "/url/key",
+            "resolved paths cannot contain backslashes",
         ));
     }
     crate::ObjectPath::new(decoded.trim_start_matches('/'))

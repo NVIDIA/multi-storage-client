@@ -450,7 +450,6 @@ async fn unsupported_object_keys_fail_before_any_normalized_page_is_exposed() {
         "/base/a",
         "/base/a/",
         "base/a//b",
-        "base/a\\b",
         "base/a/./b",
         "base/a/../b",
         "base/control\tkey",
@@ -985,7 +984,7 @@ async fn unsupported_keys_can_be_skipped_without_hiding_valid_neighbors() {
         "{}{}{}{long_key}",
         object("base/a"),
         object("base/a//bad"),
-        object("base/z")
+        object(r"base/z\file")
     ))])
     .await;
     let entries = server
@@ -1005,7 +1004,7 @@ async fn unsupported_keys_can_be_skipped_without_hiding_valid_neighbors() {
             .iter()
             .map(|entry| entry.key.as_str())
             .collect::<Vec<_>>(),
-        ["a", "z"]
+        ["a", r"z\file"]
     );
 }
 

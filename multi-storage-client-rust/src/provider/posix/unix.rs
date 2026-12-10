@@ -74,12 +74,14 @@ impl PosixProvider {
         let text = base.to_str().ok_or_else(|| {
             MscError::new(ErrorKind::InvalidConfig, "POSIX base_path must be UTF-8")
         })?;
-        ObjectPath::new(text.trim_start_matches('/')).map_err(|_| {
-            MscError::new(
-                ErrorKind::InvalidConfig,
-                "POSIX base_path cannot be represented as an object path",
-            )
-        })?;
+        check_backslashes(text)
+            .and_then(|()| ObjectPath::new(text.trim_start_matches('/')))
+            .map_err(|_| {
+                MscError::new(
+                    ErrorKind::InvalidConfig,
+                    "POSIX base_path cannot be represented as an object path",
+                )
+            })?;
         let root = File::from(
             fs::open(
                 &base,
@@ -233,6 +235,7 @@ impl PosixProvider {
                 _ => named_component = true,
             }
         }
+        check_backslashes(target)?;
         if target.starts_with('/') {
             let target = std::path::Path::new(target)
                 .strip_prefix(&self.base)
@@ -796,9 +799,20 @@ impl StorageBackend for PosixProvider {
         .await
     }
     async fn list_objects(&self, options: &ListOptions) -> Result<MetadataStream> {
+        for key in [
+            Some(&options.prefix),
+            options.start_after.as_ref(),
+            options.end_at.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            check_backslashes(key.as_str())?;
+        }
         listing::open(self.clone(), options.clone())
     }
     async fn make_symlink(&self, key: &ObjectPath, target: &str) -> Result<()> {
+        check_backslashes(target)?;
         let this = self.clone();
         let key = key.clone();
         let target = ObjectPath::new(target)?;
@@ -858,7 +872,18 @@ impl Drop for Publication {
     }
 }
 
+fn check_backslashes(path: &str) -> Result<()> {
+    if path.contains('\\') {
+        return Err(MscError::new(
+            ErrorKind::InvalidPath,
+            "POSIX paths cannot contain backslashes",
+        ));
+    }
+    Ok(())
+}
+
 fn check_namespace(key: &ObjectPath) -> Result<()> {
+    check_backslashes(key.as_str())?;
     if key
         .as_str()
         .split('/')

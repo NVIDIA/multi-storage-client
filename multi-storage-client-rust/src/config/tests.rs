@@ -563,6 +563,30 @@ fn urls_reject_encoded_traversal_before_normalization_or_mapping() {
 }
 
 #[test]
+fn resolved_paths_reject_literal_and_encoded_backslashes() {
+    let resolved = config(&json!({
+        "profiles": {"data": profile("bucket")},
+        "path_mapping": {"s3://mapped-bucket/": "msc://data/"}
+    }))
+    .unwrap();
+    for path in [
+        "msc://data/a%5Cb",
+        r"msc://data/a\b",
+        "s3://bucket/a%5cb",
+        "s3://mapped-bucket/a%5Cb",
+        "file:///a%5Cb",
+        r"/a\b",
+    ] {
+        let error = resolved.resolve(path).expect_err(path);
+        assert_eq!(error.field_path, "/url/key");
+    }
+    assert_eq!(
+        resolved.resolve("msc://data/a%255Cb").unwrap().key.as_str(),
+        "a%5Cb"
+    );
+}
+
+#[test]
 fn invalid_profile_kinds_and_reserved_names_are_rejected() {
     for document in [
         json!({"profiles":{"_invalid":profile("a")}}),
