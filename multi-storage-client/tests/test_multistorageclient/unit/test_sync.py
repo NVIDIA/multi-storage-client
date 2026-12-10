@@ -1310,6 +1310,42 @@ def test_rustclient_credentials_refresh_multiple_threads(
 
 @pytest.mark.parametrize(
     argnames=["temp_data_store_type"],
+    # The POSIX-backed S3 and AIStore simulators can't hold both "exports" and "exports/stale.txt".
+    argvalues=[[tempdatastore.TemporaryAzureBlobStorageContainer]],
+)
+def test_sync_from_target_path_named_like_a_file(temp_data_store_type: type[tempdatastore.TemporaryDataStore]):
+    msc.shortcuts._STORAGE_CLIENT_CACHE.clear()
+
+    obj_profile = "s3-sync"
+    local_profile = "local"
+    with (
+        tempdatastore.TemporaryPOSIXDirectory() as temp_source_data_store,
+        temp_data_store_type() as temp_data_store,
+    ):
+        config.setup_msc_config(
+            config_dict={
+                "profiles": {
+                    obj_profile: temp_data_store.profile_config_dict(),
+                    local_profile: temp_source_data_store.profile_config_dict(),
+                }
+            }
+        )
+
+        source_client, _ = msc.resolve_storage_client(f"msc://{local_profile}/")
+        target_client, _ = msc.resolve_storage_client(f"msc://{obj_profile}/")
+        source_client.write("a.txt", b"a")
+        source_client.write("b.txt", b"b")
+        target_client.write("exports", b"not part of the sync")
+        target_client.write("exports/stale.txt", b"stale")
+
+        target_client.sync_from(source_client, target_path="exports", delete_unmatched_files=True)
+
+        assert target_client.read("exports") == b"not part of the sync"
+        assert sorted(obj.key for obj in target_client.list("exports/")) == ["exports/a.txt", "exports/b.txt"]
+
+
+@pytest.mark.parametrize(
+    argnames=["temp_data_store_type"],
     argvalues=[[tempdatastore.TemporaryAWSS3Bucket]],
 )
 def test_sync_between_object_and_posix(temp_data_store_type: type[tempdatastore.TemporaryDataStore]):
