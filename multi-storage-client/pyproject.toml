@@ -25,7 +25,7 @@ classifiers = [
     "Programming Language :: Rust"
 ]
 dependencies = [
-    "filelock>=4.2.1,<5",
+    "filelock>=4.3,<5",
     "jmespath>=1.0.1,<2",
     "jsonschema>=4,<5",
     "python-dateutil>=2.9,<5",
@@ -117,10 +117,10 @@ numpy = [
     "numpy>=2.3.4,<3"
 ]
 ray = [
-    "ray>=2.56,<3"
+    "ray>=2.57,<3"
 ]
 torch = [
-    "torch>=2.15.0,<3"
+    "torch>=2.15,<3"
 ]
 
 [dependency-groups]
@@ -136,7 +136,7 @@ dev = [
     "pytest-stress>=1.0.1,<2",
     "pytest-timeout>=2.4,<3",
     "pytest-xdist[psutil]>=3.8,<4",
-    "coverage[toml]>=7.17.3,<8"
+    "coverage[toml]>=7.18,<8"
 ]
 
 [project.scripts]
