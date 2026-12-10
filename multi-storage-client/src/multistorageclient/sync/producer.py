@@ -315,10 +315,12 @@ class ProducerThread(threading.Thread):
             target_show_attributes = bool(
                 self.preserve_source_attributes and getattr(self.target_client, "_metadata_provider", None)
             )
+            # Files are always written under target_path, so list it as a directory. Without the trailing
+            # slash, a file named exactly target_path would be listed instead of the directory's contents.
             target_iter = iter(
                 self._create_listing_iterator(
                     self.target_client,
-                    self.target_path,
+                    self.target_path.rstrip("/") + "/" if self.target_path else self.target_path,
                     show_attributes=target_show_attributes,
                 )
             )
