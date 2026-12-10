@@ -1361,11 +1361,10 @@ mod tests {
         let attributes = upload_attributes(Some(HashMap::from([
             ("project".to_string(), "msc".to_string()),
             ("Content-Type".to_string(), "text/plain".to_string()),
-            ("unicode".to_string(), "café".to_string()),
             ("empty".to_string(), String::new()),
         ]))).unwrap();
 
-        assert_eq!(attributes.len(), 4);
+        assert_eq!(attributes.len(), 3);
         assert_eq!(
             attributes.get(&Attribute::Metadata("project".into())).unwrap().as_ref(),
             "msc"
@@ -1373,10 +1372,6 @@ mod tests {
         assert_eq!(
             attributes.get(&Attribute::Metadata("Content-Type".into())).unwrap().as_ref(),
             "text/plain"
-        );
-        assert_eq!(
-            attributes.get(&Attribute::Metadata("unicode".into())).unwrap().as_ref(),
-            "café"
         );
         assert_eq!(attributes.get(&Attribute::Metadata("empty".into())).unwrap().as_ref(), "");
         assert!(attributes.get(&Attribute::ContentType).is_none());
@@ -1394,7 +1389,7 @@ mod tests {
             assert!(matches!(error, StorageError::ConfigError(_)));
         }
 
-        for value in ["line\nfeed", "carriage\rreturn"] {
+        for value in ["line\nfeed", "carriage\rreturn", "café"] {
             let error = upload_attributes(Some(HashMap::from([(
                 "key".to_string(),
                 value.to_string(),
