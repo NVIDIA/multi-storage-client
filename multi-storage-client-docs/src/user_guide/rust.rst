@@ -354,3 +354,15 @@ directories, because older releases cannot read the new state format.
 
 Automatic sync excludes reserved staging paths; explicit ``source_files`` can
 select them for copying. See :doc:`/user_guide/cli` for the sync exclusion rules.
+
+*******************
+Native Rust S3 Keys
+*******************
+
+When passing a provider-relative S3 key to the standalone Rust ``StorageClient``,
+use the literal key for reads, writes, and deletes. A backslash (``\``) is
+part of the object name. The characters ``%5C`` name a different object.
+You can pass the keys returned by ``list`` directly to ``read`` or ``delete``.
+
+``ResolvedConfig::resolve`` rejects URLs whose decoded path contains a
+backslash, such as ``s3://bucket/a%5Cb``.

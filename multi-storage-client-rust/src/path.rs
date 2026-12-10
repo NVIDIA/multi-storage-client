@@ -44,15 +44,16 @@ impl<'de> Deserialize<'de> for ObjectPath {
 }
 impl ObjectPath {
     /// Normalize duplicate separators and reject absolute keys or traversal.
+    /// Only forward slashes separate path segments. Backslashes are literal.
     ///
     /// # Errors
-    /// Returns `InvalidPath` for absolute paths, dot segments, backslashes, or NULs.
+    /// Returns `InvalidPath` for absolute paths, dot segments, or NULs.
     pub fn new(key: impl AsRef<str>) -> Result<Self> {
         let key = key.as_ref();
-        if key.starts_with('/') || key.contains('\\') || key.contains('\0') {
+        if key.starts_with('/') || key.contains('\0') {
             return Err(MscError::new(
                 ErrorKind::InvalidPath,
-                "keys must be relative and use forward slashes",
+                "keys must be relative and contain no NUL bytes",
             ));
         }
         let segments: Vec<_> = key.split('/').filter(|part| !part.is_empty()).collect();
@@ -96,7 +97,7 @@ impl ObjectPath {
     /// # Errors
     /// Returns `InvalidPath` for absolute targets or traversal beyond the root.
     pub fn resolve_link(&self, target: &str) -> Result<Self> {
-        if target.starts_with('/') || target.contains('\\') || target.contains('\0') {
+        if target.starts_with('/') || target.contains('\0') {
             return Err(MscError::new(
                 ErrorKind::InvalidPath,
                 "symlink targets must be relative",
@@ -175,7 +176,8 @@ mod tests {
     #[test]
     fn paths_reject_escape_and_normalize() {
         assert_eq!(ObjectPath::new("α//a/").unwrap().as_str(), "α/a");
-        for key in ["/a", "a/../b", "a/./b", "a\\b", "a\0b"] {
+        assert_eq!(ObjectPath::new(r"a\b").unwrap().as_str(), r"a\b");
+        for key in ["/a", "a/../b", "a/./b", "a\0b"] {
             assert!(ObjectPath::new(key).is_err());
         }
         let key = ObjectPath::new("a/link").unwrap();
@@ -185,6 +187,7 @@ mod tests {
             ("links/alias", "data/file", "../data/file"),
             ("links/deep/alias", "data/file", "../../data/file"),
             ("links/alias", "links/file", "file"),
+            ("links/alias", r"data/file\name", r"../data/file\name"),
             ("links/alias", "links", "."),
             ("links/alias", "", ".."),
             ("alias", "", "."),

@@ -1307,6 +1307,71 @@ async fn client_listing(client: &StorageClient, options: ListOptions) -> Vec<Obj
 
 #[tokio::test]
 #[ignore = "requires local storage simulators; run just run-integration-tests"]
+async fn storage_client_round_trips_literal_backslashes_in_s3_keys() {
+    let client = StorageClientBuilder::from_provider(Arc::new(test_provider(
+        "facade/literal-backslash-keys",
+    )))
+    .build()
+    .await
+    .unwrap();
+    let directory = "Glamoč%2F/";
+    let objects = BTreeMap::from([
+        (
+            r"Glamoč%2F/Glamoč\literal%2F file.txt",
+            Bytes::from_static(b"literal backslash"),
+        ),
+        (
+            "Glamoč%2F/Glamoč%5Cliteral%2F file.txt",
+            Bytes::from_static(b"literal percent escape"),
+        ),
+    ]);
+    for (path, payload) in &objects {
+        client
+            .write(path, payload.clone(), WriteOptions::default())
+            .await
+            .unwrap();
+    }
+    for skip_unsupported_keys in [false, true] {
+        let entries = client_listing(
+            &client,
+            ListOptions {
+                skip_unsupported_keys,
+                ..ListOptions::for_path(directory).unwrap()
+            },
+        )
+        .await;
+        assert_eq!(entries.len(), objects.len());
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.key.as_str())
+                .collect::<Vec<_>>(),
+            objects.keys().copied().collect::<Vec<_>>()
+        );
+        for entry in entries {
+            let actual = client
+                .read(&entry.key, ReadOptions::default())
+                .await
+                .unwrap();
+            assert_eq!(actual, objects[entry.key.as_str()]);
+            if skip_unsupported_keys {
+                client
+                    .delete(&entry.key, false, DeleteOptions::default())
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+    assert!(
+        client_listing(&client, ListOptions::for_path(directory).unwrap())
+            .await
+            .is_empty()
+    );
+    client.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires local storage simulators; run just run-integration-tests"]
 async fn configured_file_downloads_cover_multipart_boundaries() {
     let client = configured_client("facade/download-boundaries").await;
     let directory = tempfile::tempdir().unwrap();

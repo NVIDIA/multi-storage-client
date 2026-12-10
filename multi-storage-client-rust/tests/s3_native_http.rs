@@ -230,6 +230,7 @@ async fn buffered_writes_above_file_threshold_use_one_conditional_put() {
 async fn symlinks_encode_profile_relative_target_keys() {
     let cases = [
         ("links/alias", "data/file", "../data/file"),
+        ("links/backslash", r"data/file\name", r"../data/file\name"),
         ("links/sibling", "links/file", "file"),
         ("links/to-parent", "links", "."),
         ("links/to-root", "", ".."),
@@ -250,13 +251,7 @@ async fn symlinks_encode_profile_relative_target_keys() {
         provider.make_symlink(&key(link), target).await.unwrap();
     }
     server.done().await;
-    for target in [
-        "../data",
-        "links/../data",
-        "/data",
-        "bad\\name",
-        "bad\0name",
-    ] {
+    for target in ["../data", "links/../data", "/data", "bad\0name"] {
         assert_eq!(
             provider
                 .make_symlink(&key("links/invalid"), target)

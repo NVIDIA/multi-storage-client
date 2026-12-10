@@ -947,14 +947,16 @@ async fn symlinks_follow_relative_targets_and_deleting_links_retains_targets() {
             .kind,
         ErrorKind::NotFound
     );
-    assert_eq!(
-        client
-            .make_symlink("escape", "../outside")
-            .await
-            .unwrap_err()
-            .kind,
-        ErrorKind::InvalidPath
-    );
+    for target in ["../outside", r"a\stable"] {
+        assert_eq!(
+            client
+                .make_symlink("escape", target)
+                .await
+                .unwrap_err()
+                .kind,
+            ErrorKind::InvalidPath
+        );
+    }
     client
         .delete("links/alias", false, DeleteOptions::default())
         .await
