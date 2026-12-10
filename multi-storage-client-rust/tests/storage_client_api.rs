@@ -17,6 +17,8 @@
 #![cfg(unix)]
 #![allow(clippy::too_many_lines)] // Keep each public API contract scenario together.
 
+#[path = "common/bundle.rs"]
+mod bundle;
 #[path = "common/metadata_catalog.rs"]
 mod metadata_catalog;
 #[path = "common/provider_contract.rs"]
@@ -78,6 +80,283 @@ async fn keys(client: &StorageClient, options: ListOptions) -> Vec<String> {
         .into_iter()
         .map(|item| item.key.to_string())
         .collect()
+}
+
+#[tokio::test]
+async fn provider_bundle_routes_reads_and_keeps_a_read_only_logical_namespace() {
+    use std::sync::Arc;
+
+    let directory = tempfile::tempdir().unwrap();
+    let left = directory.path().join("left");
+    let right = directory.path().join("right");
+    for (root, content) in [(&left, "left"), (&right, "right")] {
+        std::fs::create_dir(root).unwrap();
+        std::fs::write(root.join("same-key"), content).unwrap();
+    }
+    let client = bundle::builder(&directory.path().join("config.json"), move || {
+        let mut metadata = bundle::RoutingMetadata::new(&[
+            ("a", Some("left"), "same-key"),
+            ("b", Some("right"), "same-key"),
+            ("missing-route", None, "same-key"),
+            ("stale-file", Some("right"), "absent"),
+            ("unknown-route", Some("other"), "same-key"),
+        ]);
+        metadata.insert(ObjectMetadata::directory(key("dir")), Some("left"), "dir");
+        for (path, target, physical) in [("dir-link", "dir", "dir"), ("file-link", "a", "same-key")]
+        {
+            metadata.insert(
+                ObjectMetadata {
+                    kind: ObjectKind::Symlink,
+                    symlink_target: Some(target.into()),
+                    ..ObjectMetadata::file(key(path), 0)
+                },
+                Some("left"),
+                physical,
+            );
+        }
+        bundle::TestBundle::new(
+            BTreeMap::from([
+                (
+                    "left".into(),
+                    bundle::backend("file", json!({"base_path": left})),
+                ),
+                (
+                    "right".into(),
+                    bundle::backend("file", json!({"base_path": right})),
+                ),
+            ]),
+            Some(Arc::new(metadata)),
+        )
+    })
+    .build()
+    .await
+    .unwrap();
+
+    assert_eq!(
+        client.read("a", ReadOptions::default()).await.unwrap(),
+        "left"
+    );
+    let range = ReadOptions {
+        range: Some(ByteRange::new(1, 2).unwrap().into()),
+        ..ReadOptions::default()
+    };
+    assert_eq!(client.read("b", range).await.unwrap(), "ig");
+    let download = directory.path().join("download");
+    client
+        .download_file("b", &download, ReadOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&download).unwrap(), b"right");
+    assert_eq!(
+        client.info("a", InfoOptions::default()).await.unwrap().key,
+        key("a")
+    );
+    assert_eq!(
+        keys(&client, ListOptions::default()).await,
+        [
+            "a",
+            "b",
+            "dir-link",
+            "file-link",
+            "missing-route",
+            "stale-file",
+            "unknown-route"
+        ]
+    );
+    assert!(client.is_file("stale-file").await.unwrap());
+    assert!(client.is_file("file-link").await.unwrap());
+    for path in ["dir", "dir-link", "deleted", "/"] {
+        assert!(!client.is_file(path).await.unwrap(), "{path}");
+    }
+    for path in ["missing-route", "unknown-route"] {
+        assert_eq!(
+            client.is_file(path).await.unwrap_err().kind,
+            ErrorKind::Integrity
+        );
+    }
+    for (path, kind) in [
+        ("missing-route", ErrorKind::Integrity),
+        ("unknown-route", ErrorKind::Integrity),
+        ("absent", ErrorKind::NotFound),
+        ("deleted", ErrorKind::NotFound),
+    ] {
+        assert_eq!(
+            client
+                .read(path, ReadOptions::default())
+                .await
+                .unwrap_err()
+                .kind,
+            kind
+        );
+    }
+    assert_eq!(
+        client
+            .write("a", Bytes::new(), WriteOptions::default())
+            .await
+            .unwrap_err()
+            .kind,
+        ErrorKind::Unsupported
+    );
+    assert_eq!(
+        client
+            .delete_many(&[key("a")], DeleteOptions::default())
+            .await
+            .unwrap_err()
+            .kind,
+        ErrorKind::Unsupported
+    );
+    assert_eq!(
+        client.commit_updates().await.unwrap_err().kind,
+        ErrorKind::Unsupported
+    );
+    client.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn direct_single_bundle_accepts_its_backend_name_and_an_omitted_route() {
+    use std::sync::Arc;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().to_owned();
+    std::fs::write(root.join("physical"), b"content").unwrap();
+    let bundle = bundle::TestBundle::new(
+        BTreeMap::from([(
+            "child".into(),
+            bundle::backend("file", json!({"base_path": root})),
+        )]),
+        Some(Arc::new(bundle::RoutingMetadata::new(&[
+            ("named", Some("child"), "physical"),
+            ("unnamed", None, "physical"),
+        ]))),
+    );
+    let client = StorageClientBuilder::from_provider_bundle(Arc::new(bundle))
+        .build()
+        .await
+        .unwrap();
+    for path in ["named", "unnamed"] {
+        assert!(client.is_file(path).await.unwrap());
+        assert_eq!(
+            client.read(path, ReadOptions::default()).await.unwrap(),
+            "content"
+        );
+    }
+    client.commit_updates().await.unwrap();
+    client.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn bundle_entry_points_reject_invalid_bundle_shapes_before_building_backends() {
+    use std::sync::Arc;
+
+    let directory = tempfile::tempdir().unwrap();
+    let config_file = directory.path().join("config.json");
+    for (names, expected) in [
+        (&[][..], "provider bundles require at least one backend"),
+        (
+            &[" "][..],
+            "bundle backend names must be nonempty and free of control characters",
+        ),
+        (
+            &["left", "right"][..],
+            "multiple bundle backends require a metadata provider",
+        ),
+    ] {
+        let bundle = move || {
+            bundle::TestBundle::new(
+                names
+                    .iter()
+                    .map(|&name| (name.into(), bundle::backend("unregistered", json!({}))))
+                    .collect(),
+                None,
+            )
+        };
+        for builder in [
+            StorageClientBuilder::from_provider_bundle(Arc::new(bundle())),
+            bundle::builder(&config_file, bundle),
+        ] {
+            let error = builder.build().await.err().expect("invalid bundle");
+            assert_eq!(error.kind, ErrorKind::InvalidConfig);
+            assert_eq!(error.message, expected);
+        }
+    }
+}
+
+#[tokio::test]
+async fn bundle_cleanup_visits_all_constructed_backends_after_failures() {
+    use multi_storage_client::{
+        MscError, ProviderRegistry,
+        provider::posix::{PosixOptions, PosixProvider},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().to_owned();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut registry = ProviderRegistry::new();
+    registry
+        .register(
+            "test-backend",
+            Arc::new({
+                let calls = calls.clone();
+                move |profile| {
+                    let calls = calls.clone();
+                    let root = root.clone();
+                    Box::pin(async move {
+                        let storage = profile.storage_provider.unwrap();
+                        if storage.options.get("fail_build") == Some(&json!(true)) {
+                            return Err(MscError::new(
+                                ErrorKind::InvalidConfig,
+                                "injected build failure",
+                            ));
+                        }
+                        let backend: Arc<dyn StorageBackend> = Arc::new(ExternalBackend {
+                            inner: PosixProvider::new(PosixOptions::new(root))?,
+                            get_attempts: 0.into(),
+                            malformed_delete_batch: false,
+                            shutdown_probe: Some((
+                                calls,
+                                storage.options.get("fail_shutdown") == Some(&json!(true)),
+                            )),
+                        });
+                        Ok(backend)
+                    })
+                }
+            }),
+        )
+        .unwrap();
+
+    for (fail_build, expected_calls) in [(true, 1), (false, 3)] {
+        let build = bundle::builder(&directory.path().join("config.json"), move || {
+            bundle::TestBundle::new(
+                BTreeMap::from([
+                    (
+                        "first".into(),
+                        bundle::backend("test-backend", json!({"fail_shutdown": true})),
+                    ),
+                    (
+                        "second".into(),
+                        bundle::backend("test-backend", json!({"fail_build": fail_build})),
+                    ),
+                ]),
+                Some(Arc::new(bundle::RoutingMetadata::new(&[]))),
+            )
+        })
+        .with_provider_registry(registry.clone())
+        .build()
+        .await;
+        if fail_build {
+            assert!(matches!(build, Err(error) if error.kind == ErrorKind::InvalidConfig));
+        } else {
+            assert_eq!(
+                build.unwrap().shutdown().await.unwrap_err().kind,
+                ErrorKind::Io
+            );
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), expected_calls);
+    }
 }
 
 #[tokio::test]
@@ -1181,6 +1460,7 @@ struct ExternalBackend {
     inner: multi_storage_client::provider::posix::PosixProvider,
     get_attempts: std::sync::atomic::AtomicUsize,
     malformed_delete_batch: bool,
+    shutdown_probe: Option<(std::sync::Arc<std::sync::atomic::AtomicUsize>, bool)>,
 }
 
 #[async_trait::async_trait]
@@ -1248,6 +1528,18 @@ impl StorageBackend for ExternalBackend {
     async fn list_objects(&self, options: &ListOptions) -> Result<MetadataStream> {
         self.inner.list_objects(options).await
     }
+    async fn shutdown(&self) -> Result<()> {
+        if let Some((calls, fail)) = &self.shutdown_probe {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if *fail {
+                return Err(multi_storage_client::MscError::new(
+                    ErrorKind::Io,
+                    "injected cleanup failure",
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn provider_retry(attempts: u32) -> multi_storage_client::RetryPolicy {
@@ -1270,6 +1562,7 @@ async fn mapped_batch_delete_stages_completed_chunks_before_malformed_results() 
         inner: PosixProvider::new(PosixOptions::new(directory.path())).unwrap(),
         get_attempts: 0.into(),
         malformed_delete_batch: true,
+        shutdown_probe: None,
     });
     let paths: Vec<_> = (0..1001)
         .map(|index| key(&format!("object-{index:04}")))
@@ -1329,6 +1622,7 @@ async fn public_provider_contract_is_shared_by_posix_and_external_backends() {
                     inner: backend,
                     get_attempts: 0.into(),
                     malformed_delete_batch: false,
+                    shutdown_probe: None,
                 }))
                 .with_max_in_memory_bytes(16)
                 .with_retry_policy(provider_retry(3))
@@ -1362,6 +1656,7 @@ async fn external_factory_receives_shared_policy_without_nested_retries() {
         inner: PosixProvider::new(PosixOptions::new(directory.path())).unwrap(),
         get_attempts: 0.into(),
         malformed_delete_batch: false,
+        shutdown_probe: None,
     });
     let factory_backend = backend.clone();
     let factory: ProviderFactory = Arc::new(move |_| {

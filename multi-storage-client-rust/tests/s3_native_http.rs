@@ -16,6 +16,8 @@
 //! Native S3 copy/delete publication evidence exercised over the actual HTTP adapter.
 #![cfg(feature = "s3")]
 
+#[path = "common/bundle.rs"]
+mod bundle;
 #[path = "common/metadata_catalog.rs"]
 mod metadata_catalog;
 
@@ -23,7 +25,9 @@ use metadata_catalog::WritableMetadata;
 use multi_storage_client::{
     CopyOptions, DeleteOptions, ErrorKind, GetConditions, InfoOptions, ObjectKind, ObjectMetadata,
     ObjectPath, ReadOptions, StorageBackend, StorageClientBuilder, WriteOptions,
-    credentials::{AwsCredentials, SecretString},
+    credentials::{
+        AwsCredentials, Credentials, CredentialsProvider, FileCredentialsProvider, SecretString,
+    },
     provider::s3::{S3Options, S3Provider},
 };
 use std::fmt::Write as _;
@@ -1419,4 +1423,170 @@ async fn suffix_read_uses_one_get_with_native_suffix_header() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].method, "GET");
     assert_eq!(requests[0].headers["range"], "bytes=-3");
+}
+
+#[tokio::test]
+async fn bundle_signing_observes_atomic_file_credential_rotation() {
+    let server = Server::new(vec![Response::xml("payload"), Response::xml("payload")]).await;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("credentials.json");
+    let replacement = directory.path().join("replacement.json");
+    let backend = bundle::backend(
+        "s3",
+        serde_json::json!({"base_path": "bucket", "endpoint_url": server.endpoint}),
+    )
+    .with_credentials_provider(Arc::new(FileCredentialsProvider::new(&path)));
+    let client = StorageClientBuilder::from_provider_bundle(Arc::new(bundle::TestBundle::new(
+        BTreeMap::from([("child".into(), backend)]),
+        None,
+    )))
+    .build()
+    .await
+    .unwrap();
+
+    std::fs::write(
+        &path,
+        r#"{"access_key":"original-access","secret_key":"test-secret"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        client.read("file", ReadOptions::default()).await.unwrap(),
+        "payload"
+    );
+    std::fs::write(
+        &replacement,
+        r#"{"access_key":"rotated-access","secret_key":"test-secret"}"#,
+    )
+    .unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    assert_eq!(
+        client.read("file", ReadOptions::default()).await.unwrap(),
+        "payload"
+    );
+    client.shutdown().await.unwrap();
+
+    server.done().await;
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for (request, access_key) in requests.iter().zip(["original-access", "rotated-access"]) {
+        assert!(
+            request.headers["authorization"].contains(&format!("Credential={access_key}/")),
+            "request should have used fixture key {access_key}"
+        );
+    }
+}
+
+struct BundleCredentialSource {
+    name: &'static str,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl CredentialsProvider for BundleCredentialSource {
+    async fn credentials(&self) -> multi_storage_client::Result<Credentials> {
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Credentials::Aws(AwsCredentials {
+            access_key_id: SecretString::new(format!("{}-{call}", self.name)),
+            secret_access_key: SecretString::new("test-secret"),
+            session_token: Some(SecretString::new(format!("{}-token-{call}", self.name))),
+            expires_at: (self.name == "left" && call == 0)
+                .then(|| chrono::Utc::now() + chrono::Duration::seconds(30)),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn provider_bundle_signs_with_independent_lazy_and_refreshable_credentials() {
+    use std::sync::atomic::Ordering;
+
+    fn response() -> Response {
+        Response {
+            status: 206,
+            headers: "Content-Range: bytes 7-9/10\r\nETag: \"v1\"\r\nLast-Modified: Tue, 06 Oct 2026 12:00:00 GMT\r\n".into(),
+            body: "789".into(),
+        }
+    }
+    let left = Server::new(vec![response(), response()]).await;
+    let right = Server::new(vec![response(), response()]).await;
+    let left_source = Arc::new(BundleCredentialSource {
+        name: "left",
+        calls: 0.into(),
+    });
+    let right_source = Arc::new(BundleCredentialSource {
+        name: "right",
+        calls: 0.into(),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let client = bundle::builder(&directory.path().join("config.json"), {
+        let left_endpoint = left.endpoint.clone();
+        let right_endpoint = right.endpoint.clone();
+        let left_source = left_source.clone();
+        let right_source = right_source.clone();
+        move || {
+            bundle::TestBundle::new(
+                BTreeMap::from([
+                    (
+                        "left".into(),
+                        bundle::backend(
+                            "s3",
+                            serde_json::json!({
+                                "base_path": "left-bucket/base", "endpoint_url": left_endpoint
+                            }),
+                        )
+                        .with_credentials_provider(left_source.clone()),
+                    ),
+                    (
+                        "right".into(),
+                        bundle::backend(
+                            "s8k",
+                            serde_json::json!({
+                                "base_path": "right-bucket/base", "endpoint_url": right_endpoint
+                            }),
+                        )
+                        .with_credentials_provider(right_source.clone()),
+                    ),
+                ]),
+                Some(Arc::new(bundle::RoutingMetadata::new(&[
+                    ("a", Some("left"), "shared"),
+                    ("b", Some("right"), "shared"),
+                ]))),
+            )
+        }
+    })
+    .build()
+    .await
+    .unwrap();
+
+    assert!(client.is_file("a").await.unwrap());
+    assert_eq!(left_source.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(right_source.calls.load(Ordering::SeqCst), 0);
+    let options = ReadOptions {
+        range: Some(multi_storage_client::SuffixRange::new(3).unwrap().into()),
+        ..ReadOptions::default()
+    };
+    for path in ["a", "b", "b"] {
+        assert_eq!(client.read(path, options.clone()).await.unwrap(), "789");
+    }
+    assert_eq!(left_source.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(right_source.calls.load(Ordering::SeqCst), 1);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(client.read("a", options).await.unwrap(), "789");
+    client.shutdown().await.unwrap();
+
+    for (server, name, generations) in [(&left, "left", [0, 1]), (&right, "right", [0, 0])] {
+        server.done().await;
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for (request, generation) in requests.iter().zip(generations) {
+            assert_eq!(request.target, format!("/{name}-bucket/base/shared"));
+            assert!(
+                request.headers["authorization"]
+                    .contains(&format!("Credential={name}-{generation}/"))
+            );
+            assert_eq!(
+                request.headers["x-amz-security-token"],
+                format!("{name}-token-{generation}")
+            );
+        }
+    }
 }

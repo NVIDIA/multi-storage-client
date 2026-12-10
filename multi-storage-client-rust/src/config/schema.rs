@@ -56,17 +56,20 @@ impl ProviderConfig {
     }
 }
 
-/// A single physical backend and its client retry policy.
+/// A physical backend or provider bundle and its client retry policy.
 #[derive(Clone, PartialEq, Deserialize)]
 pub struct ProfileConfig {
-    /// Backend configuration. Required for configured profiles.
+    /// Backend configuration for a profile without a bundle.
     pub storage_provider: Option<ProviderConfig>,
     /// Explicit credentials; omission enables backend discovery.
     #[serde(default)]
     pub credentials_provider: Option<ProviderConfig>,
     /// Logical metadata configuration selected by the client builder.
-    #[serde(default, deserialize_with = "deserialize_metadata_provider")]
+    #[serde(default, deserialize_with = "deserialize_optional_provider")]
     pub metadata_provider: Option<ProviderConfig>,
+    /// Application-owned bundle selection.
+    #[serde(default, deserialize_with = "deserialize_optional_provider")]
+    pub provider_bundle: Option<ProviderConfig>,
     /// Shared operation retry budget.
     #[serde(default)]
     pub retry: crate::RetryPolicy,
@@ -83,6 +86,7 @@ impl std::fmt::Debug for ProfileConfig {
             .field("storage_provider", &self.storage_provider)
             .field("credentials_provider", &self.credentials_provider)
             .field("metadata_provider", &self.metadata_provider)
+            .field("provider_bundle", &self.provider_bundle)
             .field("retry", &self.retry)
             .finish_non_exhaustive()
     }
@@ -93,6 +97,7 @@ impl ProfileConfig {
             "storage_provider": self.storage_provider.as_ref().map(ProviderConfig::document),
             "credentials_provider": self.credentials_provider.as_ref().map(ProviderConfig::document),
             "metadata_provider": self.metadata_provider.as_ref().map(ProviderConfig::document),
+            "provider_bundle": self.provider_bundle.as_ref().map(ProviderConfig::document),
             "retry": self.retry,
             "comment": self.comment,
         });
@@ -106,19 +111,48 @@ impl ProfileConfig {
         Self::implicit("file", "/")
     }
     pub(crate) fn implicit(provider_type: &str, base_path: &str) -> Self {
-        Self {
-            storage_provider: Some(ProviderConfig {
+        Self::for_storage(
+            ProviderConfig {
                 provider_type: provider_type.into(),
                 options: BTreeMap::from([("base_path".into(), Value::String(base_path.into()))]),
-            }),
+            },
+            crate::RetryPolicy::default(),
+        )
+    }
+
+    pub(crate) fn for_storage(provider: ProviderConfig, retry: crate::RetryPolicy) -> Self {
+        Self {
+            storage_provider: Some(provider),
             credentials_provider: None,
             metadata_provider: None,
-            retry: crate::RetryPolicy::default(),
+            provider_bundle: None,
+            retry,
             comment: None,
             deferred: BTreeMap::new(),
         }
     }
-    /// Validate that the profile selects a supported physical backend.
+    pub(super) fn validate_bundle_selection(&self) -> Result<(), ConfigError> {
+        if let Some(bundle) = &self.provider_bundle {
+            if bundle.provider_type.trim().is_empty() {
+                return Err(ConfigError::new(
+                    "/provider_bundle/type",
+                    "type must be nonempty",
+                ));
+            }
+            if self.storage_provider.is_some()
+                || self.credentials_provider.is_some()
+                || self.metadata_provider.is_some()
+            {
+                return Err(ConfigError::new(
+                    "/provider_bundle",
+                    "a bundle owns storage, credential, and metadata provider selection",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate that the profile selects a supported backend or bundle.
     ///
     /// # Errors
     /// Returns an actionable diagnostic for a deferred or missing backend.
@@ -130,6 +164,10 @@ impl ProfileConfig {
                     "this profile behavior is deferred in the Rust foundation",
                 ));
             }
+        }
+        self.validate_bundle_selection()?;
+        if self.provider_bundle.is_some() {
+            return Ok(());
         }
         let provider = self.storage_provider.as_ref().ok_or_else(|| {
             ConfigError::new(
@@ -147,7 +185,7 @@ impl ProfileConfig {
     }
 }
 
-fn deserialize_metadata_provider<'de, D: serde::Deserializer<'de>>(
+fn deserialize_optional_provider<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<ProviderConfig>, D::Error> {
     match Value::deserialize(deserializer)? {

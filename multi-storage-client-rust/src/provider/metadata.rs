@@ -39,7 +39,8 @@ pub struct ResolvedPath {
     pub physical_path: ObjectPath,
     /// State in the committed metadata view.
     pub state: ResolvedPathState,
-    /// Optional name of the physical storage profile. `None` uses the current profile.
+    /// Name of the physical storage profile or bundle backend. Multi-backend
+    /// bundles require a name for existing objects. Single backends accept `None`.
     pub profile: Option<String>,
 }
 

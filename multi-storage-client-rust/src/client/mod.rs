@@ -15,12 +15,13 @@
 
 //! Application-facing client and construction over a shared storage provider.
 mod api;
+mod backends;
 mod builder;
 mod metadata;
 
 use crate::{
-    BaseStorageProvider, MetadataProvider, MetadataProviderRegistry, ProviderRegistry, RetryPolicy,
-    StorageBackend,
+    MetadataProvider, MetadataProviderRegistry, ProviderBundleRegistry, ProviderRegistry,
+    RetryPolicy,
 };
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -30,17 +31,17 @@ const METADATA_LOCK_COUNT: usize = 64;
 /// A cheap-to-clone client for a storage namespace with optional logical metadata.
 #[derive(Clone)]
 pub struct StorageClient {
-    pub(crate) provider: BaseStorageProvider<dyn StorageBackend>,
+    backends: backends::Backends,
     metadata_provider: Option<Arc<dyn MetadataProvider>>,
     metadata_locks: Option<Arc<[Mutex<()>; METADATA_LOCK_COUNT]>>,
-    profile: Option<String>,
 }
 
-/// Select a profile, backend registry, retry policy and bounded read settings.
+/// Construct a client from a profile, backend, or bundle and customize its policies.
 pub struct StorageClientBuilder {
     source: builder::ClientSource,
     registry: ProviderRegistry,
     metadata_provider_registry: MetadataProviderRegistry,
+    provider_bundle_registry: ProviderBundleRegistry,
     metadata_provider: Option<Arc<dyn MetadataProvider>>,
     retry: Option<RetryPolicy>,
     max_in_memory_bytes: u64,

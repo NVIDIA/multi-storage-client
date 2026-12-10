@@ -21,6 +21,7 @@
 //! default `s3` Cargo feature is enabled. Builders wrap adapters automatically.
 mod backend;
 mod base;
+mod bundle;
 mod metadata;
 mod ranges;
 mod registry;
@@ -36,6 +37,7 @@ pub use base::BaseStorageProvider;
 pub(crate) use base::DEFAULT_MEMORY_LIMIT;
 #[cfg(feature = "s3")]
 pub(crate) use base::current_provider_retry_policy;
+pub use bundle::{BundleBackend, ProviderBundle, ProviderBundleFactory, ProviderBundleRegistry};
 pub use registry::{
     MetadataProviderFactory, MetadataProviderRegistry, ProviderFactory, ProviderRegistry,
 };
