@@ -10,7 +10,7 @@ providers like S3, Azure Blob Storage, Google Cloud Storage, and others.
 Top-Level
 *********
 
-The top-level configuration schema consists of six main sections:
+The top-level configuration schema includes these sections:
 
 * ``include``
 
@@ -27,6 +27,12 @@ The top-level configuration schema consists of six main sections:
 * ``opentelemetry``
 
   * Configuration for OpenTelemetry metrics exporters.
+
+* ``usage``
+
+  * Optional usage reporting for the Python client. Set ``endpoint`` to the receiver's HTTP or HTTPS URL.
+    Use the optional ``labels`` mapping to include key-value pairs understood by the receiver.
+    See :ref:`usage-reporting`.
 
 * ``path_mapping``
 
@@ -50,6 +56,13 @@ The top-level configuration schema consists of six main sections:
 
    # Optional. OpenTelemetry configuration
    opentelemetry: <opentelemetry_config>
+
+   # Optional. Usage reporting configuration
+   usage:
+     endpoint: <receiver_url>
+     # Optional labels
+     labels:
+       <label_name>: <label_value>
 
    # Optional. Path mapping configuration
    path_mapping: <path_mapping_config>
@@ -130,7 +143,7 @@ Merge Rules
 * **Profiles**: Combined from all files. Identical profile definitions are allowed (idempotent). Different definitions for the same profile name raise an error.
 * **OpenTelemetry**: Metrics attributes are concatenated. Reader and exporter must be identical across all files or defined in only one file.
 * **Path Mapping**: Entries are merged. Identical entries are allowed. Conflicting entries raise an error.
-* **Cache / POSIX**: Must be identical across all files or defined in only one file.
+* **Cache / POSIX / Usage**: Must be identical across all files or defined in only one file.
 
 *******
 Profile

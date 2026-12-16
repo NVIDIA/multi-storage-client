@@ -244,6 +244,14 @@ CONFIG_SCHEMA = {
         "profiles": PROFILE_SCHEMA,
         "cache": CACHE_SCHEMA,
         "opentelemetry": OTEL_SCHEMA,
+        "usage": {
+            "type": "object",
+            "properties": {
+                "endpoint": {"type": "string", "minLength": 1},
+                "labels": {"type": "object", "propertyNames": {"type": "string"}},
+            },
+            "additionalProperties": False,
+        },
         "path_mapping": PATH_MAPPING_SCHEMA,
         "url_resolvers": {
             "type": "object",
