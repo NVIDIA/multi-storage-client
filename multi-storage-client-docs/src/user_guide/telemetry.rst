@@ -401,6 +401,62 @@ Storage Provider
 
         * Operation End
 
+Local Read Cache
+----------------
+
+``multistorageclient.cache.read.sum`` is a monotonic counter measured in reads
+(``{read}``). It uses the existing ``opentelemetry.metrics`` configuration and
+includes MSC version, storage provider, operation (``read``), and configured
+workload attributes. The ``multistorageclient.cache.outcome`` attribute has three
+values:
+
+* ``hit`` means the cache supplied the entire result. This includes a chunk
+  filled by another reader before the current read needed to fetch it.
+* ``partial_hit`` means the cache supplied part of the result and the current
+  read fetched the rest from storage.
+* ``miss`` means storage supplied the entire result. This includes a successful
+  direct read after a cache failure.
+
+``StorageClient.read()`` counts once per successful cache-enabled whole-object
+read or range read that returns data. A read-only ``msc.open()`` that opens or
+prefetches a whole cached file counts once when the file is ready. An on-demand
+``msc.open()`` counts the range reads it issues, including reads issued for
+buffering. Failed reads, POSIX passthrough, and
+operations that bypass the cache are excluded.
+
+Group this counter by outcome under the same workload and time filters as
+backend throughput. Divide the hit count by the sum of all three outcomes to
+get the full hit rate. Partial hits show how many reads reused cached data and
+still fetched from storage.
+
+``multistorageclient.cache.read.bytes.sum`` is a monotonic counter measured in
+bytes (``By``). It uses the same metrics configuration and workload attributes.
+Its ``multistorageclient.cache.source`` attribute is ``cache`` for bytes supplied
+by the local cache, including chunks reused after a concurrent fill, or
+``backend`` for bytes fetched by the current read, including a direct-read fallback.
+A mixed range can add to both sources.
+
+The byte counter measures bytes delivered by cache-enabled ``StorageClient.read()``
+and reads from binary ``msc.open()`` handles. It includes bytes returned by
+iteration and bytes copied into a caller's buffer by ``readinto()``. A cold open
+that prefetches a file attributes the bytes it later delivers to ``backend``.
+A warm open attributes delivered bytes to ``cache``. Read-ahead retains the source
+of each buffered portion until the application reads it. Provider request and
+byte metrics continue to measure backend I/O, including the full transfer
+when a larger chunk is fetched to satisfy a smaller read.
+
+Text-mode opens continue to emit read outcomes. They are excluded from the
+byte counter because decoding and newline translation can consume encoded
+bytes ahead of the characters delivered to the caller. POSIX passthrough and
+operations that bypass the cache are also excluded. Reads through an exported
+file descriptor or path occur outside the SDK file methods.
+
+For byte hit rate, sum the bytes for each source over the selected time window
+with the same workload filters. Treat an absent source as zero when the other
+source has samples. Compute
+``cache_bytes / (cache_bytes + backend_bytes)`` when the total is greater than
+zero. A zero total gives no byte hit rate for that window.
+
 .. _usage-reporting:
 
 ***************

@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock, patch
 
@@ -33,6 +34,7 @@ from multistorageclient.caching.cache_config import (
     CacheConfig,
     EvictionPolicyConfig,
 )
+from multistorageclient.caching.read_result import CacheReadOutcome
 from multistorageclient.client.single import SingleStorageClient
 from multistorageclient.config import StorageClientConfig
 from multistorageclient.file import ObjectFile
@@ -52,6 +54,51 @@ def _cache_manager(tmpdir) -> CacheManager:
             eviction_policy=EvictionPolicyConfig(policy="LRU"),
         ),
     )
+
+
+@pytest.mark.parametrize("object_size", [512, 2 * 1024**2])
+def test_cache_range_outcome_accounts_for_concurrent_fill(tmp_path, object_size):
+    cache = _cache_manager(tmp_path)
+    provider = RangeAwareStorageProvider(b"x" * object_size)
+    fetching = threading.Event()
+    second_reader_found_missing = threading.Event()
+    get_object = provider.get_object
+    identify_missing = cache._identify_missing_chunks
+
+    def wait_for_second_reader(*args, **kwargs):
+        fetching.set()
+        assert second_reader_found_missing.wait(timeout=5)
+        return get_object(*args, **kwargs)
+
+    def signal_missing_chunk(*args, **kwargs):
+        missing = identify_missing(*args, **kwargs)
+        if fetching.is_set():
+            assert missing == [0]
+            second_reader_found_missing.set()
+        return missing
+
+    def read():
+        return cache._read_range_with_outcome(
+            "data.bin", Range(0, 16), provider, None, None, SourceVersionCheckMode.DISABLE
+        )
+
+    with (
+        patch.object(provider, "get_object", side_effect=wait_for_second_reader),
+        patch.object(cache, "_identify_missing_chunks", side_effect=signal_missing_chunk),
+        ThreadPoolExecutor(max_workers=2) as executor,
+    ):
+        first = executor.submit(read)
+        assert fetching.wait(timeout=5)
+        second = executor.submit(read)
+        cold = first.result(timeout=10)
+        warm = second.result(timeout=10)
+        assert cold.data == warm.data == b"x" * 16
+        assert cold.outcome is CacheReadOutcome.MISS
+        assert warm.outcome is CacheReadOutcome.HIT
+        assert cold.byte_counts() == (0, 16)
+        assert warm.byte_counts() == (16, 0)
+
+    assert provider.call_count == 1
 
 
 @pytest.mark.parametrize("policy", ["FIFO", "LRU", "MRU", "RANDOM", "NO_EVICTION"])
@@ -611,9 +658,10 @@ def test_assemble_result_handles_short_final_chunk(tmpdir):
         end_chunk=3,
         configured_cache_line_size=1024 * 1024,
         byte_range=Range(offset=4 * 1024 * 1024 - 1024, size=1024),
+        downloaded=set(),
     )
 
-    assert result == b""
+    assert result.data == b""
     assert os.path.exists(chunk_path), "Valid short final chunk should not be treated as corruption"
 
 
@@ -638,6 +686,7 @@ def test_assemble_result_invalidates_corrupt_short_chunk(tmpdir):
             end_chunk=1,
             configured_cache_line_size=1024 * 1024,
             byte_range=Range(offset=1024 * 1024 + 700 * 1024, size=1024),
+            downloaded=set(),
         )
 
     assert not os.path.exists(chunk_path), "Corrupt undersized chunk should be invalidated"

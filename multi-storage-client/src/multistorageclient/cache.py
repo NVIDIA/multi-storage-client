@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import builtins
 import glob
 import logging
 import os
@@ -31,6 +32,7 @@ from . import _xattr
 from .caching.cache_config import CacheConfig
 from .caching.cache_item import CacheItem
 from .caching.eviction_policy import FIFO, LRU, MRU, NO_EVICTION, RANDOM, EvictionPolicyFactory
+from .caching.read_result import CacheReadOutcome, CacheReadResult
 from .types import Range, SourceVersionCheckMode
 from .utils import safe_makedirs
 
@@ -267,7 +269,7 @@ class CacheManager:
         """Read the contents of a file from the cache if it exists.
 
         This method handles both full-file reads and partial file caching. For range reads
-        (when byte_range is provided), it delegates to _read_range to implement partial
+        (when byte_range is provided), it uses chunks for partial
         file caching using chunks. For full-file reads, it uses the existing cache logic.
 
         :param key: The cache key for the file
@@ -278,19 +280,10 @@ class CacheManager:
         :param check_source_version: Whether to validate cached data against the source version
         :return: The file contents as bytes, or None if not found in cache
         """
-        # If this is a range read, check for full cached file first
         if byte_range:
-            cache_path = self._get_cache_file_path(key)
-
-            # Try to read range from full cached file first
-            range_data = self._read_range_from_full_cached_file(
-                cache_path, byte_range, source_version, check_source_version
-            )
-            if range_data is not None:
-                return range_data
-
-            # No valid full cached file, delegate to chunk-based range reading
-            return self._read_range(cache_path, byte_range, storage_provider, source_version, source_size, key)  # type: ignore[arg-type]
+            return self._read_range_with_outcome(
+                key, byte_range, storage_provider, source_version, source_size, check_source_version
+            ).data
 
         # Full-file cached read (existing behavior)
         try:
@@ -555,8 +548,9 @@ class CacheManager:
         storage_provider,
         source_version: str | None,
         source_size: int | None,
-    ) -> None:
-        """Download all missing chunks for a given range with optimized performance."""
+        check_source_version: SourceVersionCheckMode,
+    ) -> builtins.set[int]:
+        """Fill missing chunks and return the indices downloaded by this read."""
 
         # Identify which chunks need to be downloaded
         chunks_to_download = self._identify_missing_chunks(
@@ -564,8 +558,9 @@ class CacheManager:
         )
 
         # Download missing chunks with minimal locking
+        downloaded = set()
         for chunk_idx in chunks_to_download:
-            self._download_single_chunk(
+            if self._download_single_chunk(
                 cache_path,
                 original_key,
                 chunk_idx,
@@ -573,7 +568,10 @@ class CacheManager:
                 storage_provider,
                 source_version,
                 source_size,
-            )
+                check_source_version,
+            ):
+                downloaded.add(chunk_idx)
+        return downloaded
 
     def _identify_missing_chunks(
         self,
@@ -635,7 +633,8 @@ class CacheManager:
         storage_provider,
         source_version: str | None,
         source_size: int | None,
-    ) -> None:
+        check_source_version: SourceVersionCheckMode,
+    ) -> bool:
         """Download and cache a single chunk with proper locking.
 
         :param cache_path: The base cache path for the original file
@@ -650,15 +649,18 @@ class CacheManager:
 
         If the chunk already exists, it is not downloaded again.
 
-        If the chunk is created by another thread, it is skipped.
+        Return whether this read fetched the chunk. Another reader may have filled it
+        or promoted its first chunk to a whole file while we waited for the lock.
         """
         chunk_path = self._get_chunk_path(cache_path, chunk_idx)
         chunk_lock_key = f"{cache_path}#chunk{chunk_idx}"
 
         with self.acquire_lock(os.path.relpath(chunk_lock_key, self._get_cache_dir())):
             # Double-check if chunk was created by another thread
-            if os.path.exists(chunk_path):
-                return
+            if os.path.exists(chunk_path) or (
+                chunk_idx == 0 and self._is_full_cached_file_valid(cache_path, source_version, check_source_version)
+            ):
+                return False
 
             # Fetch and cache the chunk
             self._fetch_and_cache_chunk(
@@ -667,6 +669,7 @@ class CacheManager:
 
             # Clean up lock file
             self._cleanup_lock_file(chunk_lock_key)
+            return True
 
     def _fetch_and_cache_chunk(
         self,
@@ -828,8 +831,14 @@ class CacheManager:
             pass
 
     def _assemble_result_from_chunks(
-        self, cache_path: str, start_chunk: int, end_chunk: int, configured_cache_line_size: int, byte_range: Range
-    ) -> bytes:
+        self,
+        cache_path: str,
+        start_chunk: int,
+        end_chunk: int,
+        configured_cache_line_size: int,
+        byte_range: Range,
+        downloaded: builtins.set[int],
+    ) -> CacheReadResult:
         """Assemble the requested byte range from locally cached chunks.
 
         Reads only the overlapping portion of each chunk and copies it into a
@@ -846,7 +855,8 @@ class CacheManager:
         :param end_chunk: The ending chunk index
         :param configured_cache_line_size: The size of each chunk in bytes
         :param byte_range: The byte range to read (offset and size)
-        :return: The assembled byte range data
+        :param downloaded: Indices of chunks fetched by this read
+        :return: The assembled byte range data and its source attribution
         :raises IOError: If a short chunk is missing size metadata, is
             smaller than the stored object size indicates, or returns a
             short read
@@ -854,6 +864,8 @@ class CacheManager:
         # Pre-allocate the largest possible buffer and trim to actual bytes read.
         result = bytearray(byte_range.size)
         result_offset = 0
+        backend_ranges = []
+        backend_bytes = 0
 
         for chunk_idx in range(start_chunk, end_chunk + 1):
             chunk_path = self._get_chunk_path(cache_path, chunk_idx)
@@ -915,10 +927,19 @@ class CacheManager:
                     )
 
                 # Copy directly to result buffer
-                result[result_offset : result_offset + expected_length] = chunk_data
-                result_offset += expected_length
+                next_offset = result_offset + expected_length
+                result[result_offset:next_offset] = chunk_data
+                if expected_length and chunk_idx in downloaded:
+                    backend_ranges.append((result_offset, next_offset))
+                    backend_bytes += expected_length
+                result_offset = next_offset
 
-        return bytes(result[:result_offset])
+        data = bytes(result[:result_offset])
+        if not backend_bytes:
+            return CacheReadResult(data, CacheReadOutcome.HIT)
+        if backend_bytes == result_offset:
+            return CacheReadResult(data, CacheReadOutcome.MISS)
+        return CacheReadResult(data, CacheReadOutcome.PARTIAL_HIT, tuple(backend_ranges))
 
     def _invalidate_chunks(self, cache_path: str):
         """Delete all chunks and metadata for a path.
@@ -938,52 +959,45 @@ class CacheManager:
             except OSError:
                 pass
 
-    def _read_range_from_full_cached_file(
-        self,
-        cache_path: str,
-        byte_range: Range,
-        source_version: str | None,
-        check_source_version: SourceVersionCheckMode = SourceVersionCheckMode.INHERIT,
-    ) -> bytes | None:
-        """Read a byte range from a full cached file if it exists and is valid.
-
-        This method checks if a full cached file exists at the given cache path,
-        validates its etag against the source version when supplied, and if valid,
-        reads the requested byte range directly from the cached file. Without a source
-        version, the cached file is reused only when source version checking is disabled.
-
-        :param cache_path: Path to the cached file
-        :param byte_range: The byte range to read (offset and size)
-        :param source_version: Source version identifier for cache validation
-        :param check_source_version: Whether source version checking is enabled for this read
-        :return: The requested byte range data if successful, None otherwise
-        """
-        check_enabled = check_source_version == SourceVersionCheckMode.ENABLE or (
-            check_source_version == SourceVersionCheckMode.INHERIT and self.check_source_version()
+    def _is_full_cached_file_valid(
+        self, cache_path: str, source_version: str | None, check_source_version: SourceVersionCheckMode
+    ) -> bool:
+        if not os.path.exists(cache_path):
+            return False
+        if source_version:
+            try:
+                return _xattr.getxattr(cache_path, "user.etag").decode("utf-8") == source_version
+            except (OSError, AttributeError):
+                return False
+        return check_source_version == SourceVersionCheckMode.DISABLE or (
+            check_source_version == SourceVersionCheckMode.INHERIT and not self.check_source_version()
         )
 
-        # Check if we have a full cached file that's valid
-        if os.path.exists(cache_path):
+    def _read_range_with_outcome(
+        self,
+        key: str,
+        byte_range: Range,
+        storage_provider,
+        source_version: str | None,
+        source_size: int | None,
+        check_source_version: SourceVersionCheckMode,
+    ) -> CacheReadResult:
+        """Read a range and classify the source of the returned data."""
+        cache_path = self._get_cache_file_path(key)
+        if self._is_full_cached_file_valid(cache_path, source_version, check_source_version):
             try:
-                # Validate the full cached file's etag
-                if source_version:
-                    is_valid = _xattr.getxattr(cache_path, "user.etag").decode("utf-8") == source_version
-                else:
-                    is_valid = not check_enabled
-                if is_valid:
-                    # Full file is cached and valid, read range directly from it
-                    with open(cache_path, "rb") as f:
-                        f.seek(byte_range.offset)
-                        data = f.read(byte_range.size)
-                    # Update access time for LRU
-                    self._update_access_time(cache_path)
-                    return data
+                with open(cache_path, "rb") as f:
+                    f.seek(byte_range.offset)
+                    data = f.read(byte_range.size)
+                self._update_access_time(cache_path)
+                return CacheReadResult(data, CacheReadOutcome.HIT)
             except (OSError, AttributeError):
                 # xattrs not supported or file corrupted, fall through to chunking
                 pass
 
-        # No valid full cached file available
-        return None
+        return self._read_range(
+            cache_path, byte_range, storage_provider, source_version, source_size, key, check_source_version
+        )
 
     def _read_range(
         self,
@@ -992,58 +1006,39 @@ class CacheManager:
         storage_provider,
         source_version: str | None,
         source_size: int | None,
-        original_key: str,
-    ) -> bytes:
-        """Read a byte range using optimized chunk-based caching.
-
-        This method implements partial file caching with performance optimizations:
-        1. Direct read for small ranges (bypass chunking overhead)
-        2. Optimized chunk downloading with minimal locking
-        3. Streaming assembly with reduced memory usage
-
-        Note: This method assumes that full-file cache optimization has already been
-        checked by the calling read() method.
-
-        :param cache_path: Path where chunks should be cached locally
-        :param byte_range: The byte range to read (offset and size)
-        :param storage_provider: Storage provider to fetch chunks from if not cached
-        :param source_version: Source version identifier for cache validation
-        :param original_key: Original object key for fetching from storage provider
-        :return: The requested byte range data
-        """
-        configured_cache_line_size = (
-            self._cache_line_size
-        )  # Type checker knows this is not None due to range_cache_enabled check
-        if configured_cache_line_size is None:
-            raise RuntimeError("Cache line size is not configured")
-
+        key: str,
+        check_source_version: SourceVersionCheckMode,
+    ) -> CacheReadResult:
+        """Fill missing chunks, assemble the requested range, and classify its data source."""
+        cache_line_size = self._cache_line_size
         # Calculate needed chunks
-        start_chunk = byte_range.offset // configured_cache_line_size
-        end_chunk = (byte_range.offset + byte_range.size - 1) // configured_cache_line_size
+        start_chunk = byte_range.offset // cache_line_size
+        end_chunk = (byte_range.offset + byte_range.size - 1) // cache_line_size
 
         try:
             # Step 1: Download all missing chunks (optimized)
-            self._download_missing_chunks(
+            downloaded = self._download_missing_chunks(
                 cache_path,
-                original_key,
+                key,
                 start_chunk,
                 end_chunk,
-                configured_cache_line_size,
+                cache_line_size,
                 storage_provider,
                 source_version,
                 source_size,
+                check_source_version,
             )
 
             # Step 2: Assemble result from cached chunks (streaming)
             return self._assemble_result_from_chunks(
-                cache_path, start_chunk, end_chunk, configured_cache_line_size, byte_range
+                cache_path, start_chunk, end_chunk, cache_line_size, byte_range, downloaded
             )
         except Exception as e:
             # If any step fails, fall back to getting the object directly
-            logger.warning(f"Failed to process chunks for {original_key}: {e}")
+            logger.warning(f"Failed to process chunks for {key}: {e}")
             if source_size is not None:
                 remaining = source_size - byte_range.offset
                 if remaining <= 0:
-                    return b""
+                    return CacheReadResult(b"", CacheReadOutcome.MISS)
                 byte_range = Range(offset=byte_range.offset, size=min(byte_range.size, remaining))
-            return storage_provider.get_object(original_key, byte_range=byte_range)
+            return CacheReadResult(storage_provider.get_object(key, byte_range=byte_range), CacheReadOutcome.MISS)

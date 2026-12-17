@@ -25,6 +25,8 @@ from io import BytesIO
 from pathlib import PurePosixPath
 from typing import IO, Any, cast
 
+from ..cache import CacheManager
+from ..caching.read_result import CacheReadOutcome, CacheReadResult
 from ..config import StorageClientConfig
 from ..constants import DEFAULT_SYNC_BATCH_SIZE, MEMORY_LOAD_LIMIT
 from ..file import ObjectFile, PosixFile
@@ -521,7 +523,6 @@ class SingleStorageClient(AbstractStorageClient):
             transfer_callback=transfer_callback,
         )
 
-    @retry
     def read(
         self,
         path: str,
@@ -542,6 +543,17 @@ class SingleStorageClient(AbstractStorageClient):
         :return: The object content as Python bytes or, with Rust enabled, a buffer supporting Python's buffer protocol.
         :raises FileNotFoundError: If the file at the specified path does not exist.
         """
+        return self._read_with_source(path, byte_range, check_source_version, record_bytes=True).data
+
+    @retry
+    def _read_with_source(
+        self,
+        path: str,
+        byte_range: Range | SuffixRange | None,
+        check_source_version: SourceVersionCheckMode,
+        *,
+        record_bytes: bool = False,
+    ) -> CacheReadResult:
         self._ensure_current_process()
         logical_path = path
         if self._metadata_provider:
@@ -549,87 +561,83 @@ class SingleStorageClient(AbstractStorageClient):
 
         if isinstance(byte_range, SuffixRange):
             if self._can_read_suffix_range():
-                return cast(BaseStorageProvider, self._storage_provider).get_object(path, byte_range=byte_range)
+                return CacheReadResult(
+                    cast(BaseStorageProvider, self._storage_provider).get_object(path, byte_range=byte_range)
+                )
 
             # (the size of the physical object: the path is resolved, symlinks of the storage provider are followed)
             content_length = self._get_suffix_object_size(path)
             offset = max(content_length - byte_range.size, 0)
             if offset >= content_length:
-                return b""
+                return CacheReadResult(b"")
             byte_range = Range(offset=offset, size=content_length - offset)
 
-        # Handle caching logic
         if self._is_cache_enabled() and self._cache_manager:
-            if byte_range:
-                # Range request with cache
-                try:
-                    # Fetch metadata for source version checking (if needed)
-                    metadata = None
-                    source_version = None
-                    if check_source_version == SourceVersionCheckMode.ENABLE or (
-                        check_source_version == SourceVersionCheckMode.INHERIT
-                        and self._cache_manager.check_source_version()
-                    ):
-                        metadata = self._storage_provider.get_object_metadata(path)
-                        source_version = metadata.etag
-
-                    # Optimization: For full-file reads (offset=0, size >= file_size), cache whole file instead of chunking
-                    # This avoids creating many small chunks when the user requests the entire file.
-                    # Only apply this optimization when metadata is already available (i.e., when version checking is enabled),
-                    # to respect the user's choice to disable version checking and avoid extra HEAD requests.
-                    if byte_range.offset == 0 and metadata and byte_range.size >= metadata.content_length:
-                        full_file_data = self._cache_manager.read(path, source_version)
-                        if full_file_data is None:
-                            if self._replica_manager:
-                                full_file_data = self._read_from_replica_or_primary(path)
-                            else:
-                                full_file_data = self._storage_provider.get_object(path)
-                            self._cache_manager.set(path, full_file_data, source_version)
-                        return full_file_data[: metadata.content_length]
-
-                    # Use chunk-based caching for partial reads or when optimization doesn't apply
-                    data = self._cache_manager.read(
-                        key=path,
-                        source_version=source_version,
-                        byte_range=byte_range,
-                        storage_provider=self._storage_provider,
-                        source_size=metadata.content_length if metadata else None,
-                        check_source_version=check_source_version,
-                    )
-                    if data is not None:
-                        return data
-                    # Fallback (should not normally happen)
-                    return self._storage_provider.get_object(path, byte_range=byte_range)
-                except (FileNotFoundError, Exception):
-                    # Fall back to direct read if metadata fetching fails
-                    return self._storage_provider.get_object(path, byte_range=byte_range)
-            else:
-                # Full file read with cache
-                # Only fetch source version if check_source_version is enabled
-                source_version = None
-                if check_source_version == SourceVersionCheckMode.ENABLE or (
-                    check_source_version == SourceVersionCheckMode.INHERIT
-                    and self._cache_manager.check_source_version()
-                ):
-                    source_version = self._get_source_version(logical_path)
-
-                data = self._cache_manager.read(path, source_version)
-                if data is None:
-                    if self._replica_manager:
-                        data = self._read_from_replica_or_primary(path)
-                    else:
-                        data = self._storage_provider.get_object(path)
-                    self._cache_manager.set(path, data, source_version)
-                return data
+            result = self._read_with_cache(self._cache_manager, path, logical_path, byte_range, check_source_version)
+            if (byte_range is None or len(result.data) > 0) and isinstance(self._storage_provider, BaseStorageProvider):
+                self._storage_provider._record_cache_read(
+                    result.outcome, *(result.byte_counts() if record_bytes else (0, 0))
+                )
+            return result
         elif self._replica_manager:
             # No cache, but replicas available
             data = self._read_from_replica_or_primary(path)
             if byte_range is not None:
-                return data[byte_range.offset : byte_range.offset + byte_range.size]
-            return data
+                data = data[byte_range.offset : byte_range.offset + byte_range.size]
+            return CacheReadResult(data)
         else:
             # No cache, no replicas - direct storage provider read
-            return self._storage_provider.get_object(path, byte_range=byte_range)
+            return CacheReadResult(self._storage_provider.get_object(path, byte_range=byte_range))
+
+    def _read_with_cache(
+        self,
+        cache: CacheManager,
+        path: str,
+        logical_path: str,
+        byte_range: Range | None,
+        check_source_version: SourceVersionCheckMode,
+    ) -> CacheReadResult:
+        check_version = check_source_version == SourceVersionCheckMode.ENABLE or (
+            check_source_version == SourceVersionCheckMode.INHERIT and cache.check_source_version()
+        )
+        if byte_range is None:
+            source_version = self._get_source_version(logical_path) if check_version else None
+            return self._read_whole_file_with_cache(cache, path, source_version)
+
+        try:
+            metadata = self._storage_provider.get_object_metadata(path) if check_version else None
+            source_version = metadata.etag if metadata else None
+            # Reuse metadata from version checking to cache whole-object ranges as a single file.
+            if byte_range.offset == 0 and metadata and byte_range.size >= metadata.content_length:
+                result = self._read_whole_file_with_cache(cache, path, source_version)
+                return CacheReadResult(result.data[: metadata.content_length], result.outcome)
+
+            return cache._read_range_with_outcome(
+                key=path,
+                byte_range=byte_range,
+                storage_provider=self._storage_provider,
+                source_version=source_version,
+                source_size=metadata.content_length if metadata else None,
+                check_source_version=check_source_version,
+            )
+        except Exception:
+            return CacheReadResult(
+                self._storage_provider.get_object(path, byte_range=byte_range), CacheReadOutcome.MISS
+            )
+
+    def _read_whole_file_with_cache(
+        self, cache: CacheManager, path: str, source_version: str | None
+    ) -> CacheReadResult:
+        data = cache.read(path, source_version)
+        if data is not None:
+            return CacheReadResult(data, CacheReadOutcome.HIT)
+        data = (
+            self._read_from_replica_or_primary(path)
+            if self._replica_manager
+            else self._storage_provider.get_object(path)
+        )
+        cache.set(path, data, source_version)
+        return CacheReadResult(data, CacheReadOutcome.MISS)
 
     def info(self, path: str, strict: bool = True) -> ObjectMetadata:
         """
