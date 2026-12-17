@@ -62,6 +62,12 @@ class StorageClient(AbstractStorageClient):
             self._delegate = SingleStorageClient(config)
             logger.debug(f"StorageClient '{config.profile}' using SingleStorageClient")
 
+        usage_config = config._usage_config
+        if usage_config and (endpoint := usage_config.get("endpoint")):
+            from ..telemetry.usage import usage_reporter
+
+            usage_reporter.schedule(endpoint=endpoint, labels=usage_config.get("labels"))
+
     def _ensure_current_process(self) -> None:
         self._delegate._ensure_current_process()
 

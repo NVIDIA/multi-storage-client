@@ -317,7 +317,7 @@ def _merge_configs(
     - path_mapping: Flat dict merge with idempotent check
     - experimental_features: Flat dict merge with idempotent check
     - opentelemetry: Hybrid merge (attributes concatenate, others idempotent)
-    - cache, posix: Global configs, idempotent if identical, error if different
+    - cache, posix, usage: Global configs, idempotent if identical, error if different
 
     :param base_config: Base configuration dictionary
     :param new_config: New configuration to merge
@@ -370,7 +370,7 @@ def _merge_configs(
         elif key == "opentelemetry":
             result["opentelemetry"] = _merge_opentelemetry(base_value or {}, new_value or {}, base_path, new_path)
 
-        elif key in ("cache", "posix"):
+        elif key in ("cache", "posix", "usage"):
             if base_value != new_value:
                 raise ValueError(f"'{key}' defined differently in {base_path} and {new_path}")
             result[key] = base_value
@@ -680,6 +680,7 @@ class StorageClientConfigLoader:
         # Interpolates all environment variables into actual values.
         config_dict = expand_env_vars(config_dict)
         self._resolved_config_dict = ImmutableDict(config_dict)
+        self._usage_config = config_dict.get("usage")
 
         self._profiles = config_dict.get("profiles", {})
 
@@ -1095,6 +1096,7 @@ class StorageClientConfigLoader:
             )
 
             config._config_dict = self._resolved_config_dict
+            config._usage_config = self._usage_config
             return config
 
         # Single-backend (len == 1)
@@ -1197,6 +1199,7 @@ class StorageClientConfigLoader:
         )
 
         config._config_dict = self._resolved_config_dict
+        config._usage_config = self._usage_config
         return config
 
 
@@ -1352,6 +1355,7 @@ class StorageClientConfig:
     autocommit_config: AutoCommitConfig | None
 
     _config_dict: dict[str, Any] | None
+    _usage_config: dict[str, Any] | None = None
 
     def __init__(
         self,
@@ -1765,5 +1769,6 @@ class StorageClientConfig:
         self.retry_config = new_config.retry_config
         self.telemetry_provider = new_config.telemetry_provider
         self._config_dict = config_dict
+        self._usage_config = new_config._usage_config
         self.replicas = new_config.replicas
         self.autocommit_config = new_config.autocommit_config

@@ -400,3 +400,52 @@ Storage Provider
       * Timestamp:
 
         * Operation End
+
+.. _usage-reporting:
+
+***************
+Usage Reporting
+***************
+
+Set the top-level ``usage.endpoint`` to opt in to usage reporting for every profile in the configuration.
+Omit ``usage.endpoint`` to keep reporting disabled. OpenTelemetry configuration is independent of this setting.
+
+.. code-block:: yaml
+
+   usage:
+     endpoint: https://usage.example.com/v1/usage
+
+Use HTTPS for deployed receivers. For local testing, you can use an HTTP endpoint such as
+``http://localhost:8080/v1/usage``.
+
+After the first enabled Python storage client initializes, MSC attempts at most one POST per process
+in a background thread. The request has content type ``application/json`` and contains
+``python_version``, ``msc_version``, and a ``labels`` object.
+The sender uses the default proxy and redirect handling of Python's
+`urllib.request <https://docs.python.org/3/library/urllib.request.html>`_.
+
+The optional ``usage.labels`` mapping accepts your own keys and JSON-compatible values. MSC sends an empty
+object when you omit the mapping. Labels support the same environment variable substitution as the rest of
+the configuration.
+
+For example, export a project name in your Slurm batch script before starting Python.
+Slurm sets ``SLURM_CLUSTER_NAME`` in the job environment.
+See the `Slurm environment variable reference <https://slurm.schedmd.com/sbatch.html#SECTION_OUTPUT-ENVIRONMENT-VARIABLES>`_.
+
+.. code-block:: bash
+
+   export WORKLOAD_PROJECT=research
+
+.. code-block:: yaml
+
+   usage:
+     endpoint: https://usage.example.com/v1/usage
+     labels:
+       project: "${WORKLOAD_PROJECT}"
+       cluster: "${SLURM_CLUSTER_NAME}"
+
+Both variables must be available when MSC loads this configuration. If a referenced variable is unset, configuration
+loading raises an error.
+
+The request requires no credentials. MSC drops failed requests and exits without waiting for reporting to finish.
+Enable debug logging for ``multistorageclient.telemetry.usage`` to see request outcomes.
