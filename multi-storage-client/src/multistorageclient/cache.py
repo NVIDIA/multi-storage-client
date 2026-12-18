@@ -22,7 +22,6 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -551,7 +550,6 @@ class CacheManager:
         source_version: str | None,
         source_size: int | None,
         check_source_version: SourceVersionCheckMode,
-        record_lookups: Callable[[int, int], None] | None,
     ) -> builtins.set[int] | CacheReadResult:
         """Fill missing chunks or serve the range from a concurrently cached whole file."""
 
@@ -562,39 +560,31 @@ class CacheManager:
 
         # Download missing chunks with minimal locking
         downloaded = set()
-        lookups = max(0, end_chunk - start_chunk + 1)
-        misses = len(chunks_to_download)
-        try:
-            for chunk_idx in chunks_to_download:
-                chunk_path = self._get_chunk_path(cache_path, chunk_idx)
-                chunk_lock_key = f"{cache_path}#chunk{chunk_idx}"
-                with self.acquire_lock(os.path.relpath(chunk_lock_key, self._get_cache_dir())):
-                    if os.path.exists(chunk_path):
-                        misses -= 1
-                        continue
+        for chunk_idx in chunks_to_download:
+            chunk_path = self._get_chunk_path(cache_path, chunk_idx)
+            chunk_lock_key = f"{cache_path}#chunk{chunk_idx}"
+            with self.acquire_lock(os.path.relpath(chunk_lock_key, self._get_cache_dir())):
+                if os.path.exists(chunk_path):
+                    continue
 
-                    if chunk_idx == 0:
-                        data = self._read_range_from_full_cached_file(
-                            cache_path, byte_range, source_version, check_source_version
-                        )
-                        if data is not None:
-                            lookups, misses = 1, 0
-                            return CacheReadResult(data, ())
-
-                    self._fetch_and_cache_chunk(
-                        cache_path,
-                        original_key,
-                        chunk_idx,
-                        configured_cache_line_size,
-                        storage_provider,
-                        source_version,
-                        source_size,
+                if chunk_idx == 0:
+                    data = self._read_range_from_full_cached_file(
+                        cache_path, byte_range, source_version, check_source_version
                     )
-                    self._cleanup_lock_file(chunk_lock_key)
-                    downloaded.add(chunk_idx)
-        finally:
-            if record_lookups is not None:
-                record_lookups(lookups - misses, misses)
+                    if data is not None:
+                        return CacheReadResult.from_cache(data)
+
+                self._fetch_and_cache_chunk(
+                    cache_path,
+                    original_key,
+                    chunk_idx,
+                    configured_cache_line_size,
+                    storage_provider,
+                    source_version,
+                    source_size,
+                )
+                self._cleanup_lock_file(chunk_lock_key)
+                downloaded.add(chunk_idx)
         return downloaded
 
     def _identify_missing_chunks(
@@ -841,7 +831,7 @@ class CacheManager:
         # Pre-allocate the largest possible buffer and trim to actual bytes read.
         result = bytearray(byte_range.size)
         result_offset = 0
-        backend_ranges = []
+        cached_ranges = []
 
         for chunk_idx in range(start_chunk, end_chunk + 1):
             chunk_path = self._get_chunk_path(cache_path, chunk_idx)
@@ -905,11 +895,12 @@ class CacheManager:
                 # Copy directly to result buffer
                 next_offset = result_offset + expected_length
                 result[result_offset:next_offset] = chunk_data
-                if expected_length and chunk_idx in downloaded:
-                    backend_ranges.append((result_offset, next_offset))
+                if downloaded and chunk_idx not in downloaded:
+                    cached_ranges.append((result_offset, next_offset))
                 result_offset = next_offset
 
-        return CacheReadResult(bytes(result[:result_offset]), tuple(backend_ranges))
+        data = bytes(result[:result_offset])
+        return CacheReadResult(data, tuple(cached_ranges)) if downloaded else CacheReadResult.from_cache(data)
 
     def _invalidate_chunks(self, cache_path: str):
         """Delete all chunks and metadata for a path.
@@ -962,15 +953,12 @@ class CacheManager:
         source_version: str | None,
         source_size: int | None,
         check_source_version: SourceVersionCheckMode,
-        record_lookups: Callable[[int, int], None] | None = None,
     ) -> CacheReadResult:
-        """Read a range, record file or chunk lookups, and track the returned byte sources."""
+        """Read a range and track the bytes served from cache."""
         cache_path = self._get_cache_file_path(key)
         data = self._read_range_from_full_cached_file(cache_path, byte_range, source_version, check_source_version)
         if data is not None:
-            if record_lookups is not None:
-                record_lookups(1, 0)
-            return CacheReadResult(data, ())
+            return CacheReadResult.from_cache(data)
 
         return self._read_range(
             cache_path,
@@ -980,7 +968,6 @@ class CacheManager:
             source_size,
             key,
             check_source_version,
-            record_lookups,
         )
 
     def _read_range(
@@ -992,7 +979,6 @@ class CacheManager:
         source_size: int | None,
         key: str,
         check_source_version: SourceVersionCheckMode,
-        record_lookups: Callable[[int, int], None] | None,
     ) -> CacheReadResult:
         """Fill missing chunks, assemble the requested range, and classify its data source."""
         cache_line_size = self._cache_line_size
@@ -1013,7 +999,6 @@ class CacheManager:
                 source_version,
                 source_size,
                 check_source_version,
-                record_lookups,
             )
             if isinstance(downloaded, CacheReadResult):
                 return downloaded
@@ -1028,6 +1013,6 @@ class CacheManager:
             if source_size is not None:
                 remaining = source_size - byte_range.offset
                 if remaining <= 0:
-                    return CacheReadResult.from_backend(b"")
+                    return CacheReadResult(b"")
                 byte_range = Range(offset=byte_range.offset, size=min(byte_range.size, remaining))
-            return CacheReadResult.from_backend(storage_provider.get_object(key, byte_range=byte_range))
+            return CacheReadResult(storage_provider.get_object(key, byte_range=byte_range))

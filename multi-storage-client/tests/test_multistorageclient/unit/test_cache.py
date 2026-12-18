@@ -56,7 +56,7 @@ def _cache_manager(tmpdir) -> CacheManager:
 
 
 @pytest.mark.parametrize("object_size", [512, 2 * 1024**2])
-def test_cache_range_lookup_accounts_for_concurrent_fill(tmp_path, object_size):
+def test_cache_range_attributes_concurrent_fill_to_cache(tmp_path, object_size):
     cache = _cache_manager(tmp_path)
     provider = RangeAwareStorageProvider(b"x" * object_size)
     fetching = threading.Event()
@@ -76,30 +76,26 @@ def test_cache_range_lookup_accounts_for_concurrent_fill(tmp_path, object_size):
             second_reader_found_missing.set()
         return missing
 
-    def read(record_lookups):
+    def read():
         return cache._read_range_with_source(
-            "data.bin", Range(0, 16), provider, None, None, SourceVersionCheckMode.DISABLE, record_lookups
+            "data.bin", Range(0, 16), provider, None, None, SourceVersionCheckMode.DISABLE
         )
 
-    first_lookups = Mock()
-    second_lookups = Mock()
     with (
         patch.object(provider, "get_object", side_effect=wait_for_second_reader),
         patch.object(cache, "_identify_missing_chunks", side_effect=signal_missing_chunk),
         ThreadPoolExecutor(max_workers=2) as executor,
     ):
-        first = executor.submit(read, first_lookups)
+        first = executor.submit(read)
         assert fetching.wait(timeout=5)
-        second = executor.submit(read, second_lookups)
+        second = executor.submit(read)
         cold = first.result(timeout=10)
         warm = second.result(timeout=10)
         assert cold.data == warm.data == b"x" * 16
-        assert cold.byte_counts() == (0, 16)
-        assert warm.byte_counts() == (16, 0)
+        assert cold.cached_bytes() == 0
+        assert warm.cached_bytes() == 16
 
     assert provider.call_count == 1
-    first_lookups.assert_called_once_with(0, 1)
-    second_lookups.assert_called_once_with(1, 0)
 
 
 @pytest.mark.parametrize("cached_at_start", [True, False])
@@ -108,7 +104,6 @@ def test_range_read_uses_same_file_for_version_check_and_data(tmp_path, cached_a
     key = "data.bin"
     data = b"x" * (2 * 1024**2)
     provider = RangeAwareStorageProvider(data)
-    record_lookups = Mock()
     identify_missing = cache._identify_missing_chunks
     getxattr = _xattr.getxattr
 
@@ -131,14 +126,13 @@ def test_range_read_uses_same_file_for_version_check_and_data(tmp_path, cached_a
         patch.object(_xattr, "getxattr", side_effect=replace_after_version_check),
     ):
         result = cache._read_range_with_source(
-            key, Range(0, 16), provider, "v1", len(data), SourceVersionCheckMode.ENABLE, record_lookups
+            key, Range(0, 16), provider, "v1", len(data), SourceVersionCheckMode.ENABLE
         )
 
     assert _xattr.getxattr(cache._get_cache_file_path(key), "user.etag") == b"v2"
     assert result.data == data[:16]
-    assert result.byte_counts() == (16, 0)
+    assert result.cached_bytes() == 16
     assert provider.call_count == 0
-    record_lookups.assert_called_once_with(1, 0)
 
 
 @pytest.mark.parametrize("size", [32, 1024**2])
@@ -147,7 +141,6 @@ def test_range_read_handles_eof_in_concurrently_published_whole_file(tmp_path, s
     key = "data.bin"
     data = b"x" * 512
     provider = RangeAwareStorageProvider(data)
-    record_lookups = Mock()
     identify_missing = cache._identify_missing_chunks
 
     def publish_after_lookup(*args, **kwargs):
@@ -157,14 +150,13 @@ def test_range_read_handles_eof_in_concurrently_published_whole_file(tmp_path, s
 
     with patch.object(cache, "_identify_missing_chunks", side_effect=publish_after_lookup):
         result = cache._read_range_with_source(
-            key, Range(500, size), provider, "v1", len(data), SourceVersionCheckMode.ENABLE, record_lookups
+            key, Range(500, size), provider, "v1", len(data), SourceVersionCheckMode.ENABLE
         )
 
     assert result.data == data[500:]
-    assert result.byte_counts() == (12, 0)
+    assert result.cached_bytes() == 12
     assert provider.call_count == 0
     assert cache.contains(key, source_version="v1")
-    record_lookups.assert_called_once_with(1, 0)
 
 
 @pytest.mark.parametrize("policy", ["FIFO", "LRU", "MRU", "RANDOM", "NO_EVICTION"])

@@ -74,7 +74,6 @@ class RemoteFileReader(IOBase, IO[bytes]):
         self._buffer_size = 0
         self._read_with_source: Callable[[str, Range, SourceVersionCheckMode], CacheReadResult] | None = None
         self._cache_bytes_read = 0
-        self._backend_bytes_read = 0
         configured_size = os.environ.get("MSC_REMOTE_READ_BUFFER_SIZE", str(_DEFAULT_REMOTE_READ_BUFFER_SIZE))
         if (
             configured_size != "0"
@@ -141,7 +140,7 @@ class RemoteFileReader(IOBase, IO[bytes]):
         # Convert bytes-like buffers to Python bytes to support operations like startswith().
         if isinstance(result.data, bytes):
             return result
-        return CacheReadResult(_ensure_bytes(result.data), result.backend_ranges)
+        return CacheReadResult(_ensure_bytes(result.data), result.cached_ranges)
 
     def _buffered_data(self, size: int) -> bytes:
         start = self._pos - self._buffer_start
@@ -153,10 +152,8 @@ class RemoteFileReader(IOBase, IO[bytes]):
         return self._buffer
 
     def _account_slice(self, result: CacheReadResult, start: int, size: int) -> None:
-        if result.backend_ranges is not None:
-            cache_bytes, backend_bytes = result.byte_counts(start, size)
-            self._cache_bytes_read += cache_bytes
-            self._backend_bytes_read += backend_bytes
+        if self._read_with_source is not None:
+            self._cache_bytes_read += result.cached_bytes(start, size)
 
     def read(self, size: int | None = -1) -> bytes:
         """Read up to ``size`` bytes from the current position."""
@@ -437,7 +434,6 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
     _remote_path: str
     _storage_client: AbstractStorageClient
     _cache_manager: CacheManager | None = None
-    _local_cache_hit = False
     _cache_bytes_provider: BaseStorageProvider | None = None
 
     _local_path: str | None = None
@@ -527,7 +523,7 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                 if cached_file is not None:
                     self._file = cached_file
                     self._open_files.append(self._file)
-                    self._record_cache_open(cached=True)
+                    self._track_cached_file_reads()
                     self._download_complete.set()
                 else:
                     # Cache miss or version check needed - fetch metadata and proceed with download
@@ -641,7 +637,6 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                         source_version=source_version,
                     ):
                         cached = False
-                        self._record_cache_open(cached=False)
                         # The process writes the file to a temporary file and move it to the cache directory.
                         temp_file_path = self._generate_temp_file_path()
                         try:
@@ -657,25 +652,22 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                 self._check_source_version,
                 encoding=self._text_encoding(),
             )
-            if cached:
-                self._record_cache_open(cached=file_object is not None)
             if file_object is None:
                 raise FileNotFoundError(f"Unexpected error, file not found at {self._remote_path}")
 
             self._file = file_object
             self._open_files.append(self._file)
+            if cached:
+                self._track_cached_file_reads()
         except Exception as error:
             self._download_error = error
         finally:
             self._download_complete.set()
 
-    def _record_cache_open(self, *, cached: bool) -> None:
+    def _track_cached_file_reads(self) -> None:
         provider = self._storage_client._storage_provider
-        if isinstance(provider, BaseStorageProvider):
-            provider._record_cache_read(hits=int(cached), misses=int(not cached))
-            if self._mode == "rb" and provider._cache_read_bytes_enabled():
-                self._cache_bytes_provider = provider
-                self._local_cache_hit = cached
+        if self._mode == "rb" and isinstance(provider, BaseStorageProvider) and provider._cache_read_metrics_enabled():
+            self._cache_bytes_provider = provider
 
     def _generate_temp_file_path(self) -> str:
         """
@@ -753,7 +745,7 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
         if (
             self._storage_client._cache_manager
             and isinstance(provider, BaseStorageProvider)
-            and provider._cache_read_bytes_enabled()
+            and provider._cache_read_metrics_enabled()
         ):
             from .client.client import StorageClient
             from .client.single import SingleStorageClient
@@ -802,20 +794,12 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
         if isinstance(stream, RemoteFileReader):
             # A single delivery can consume multiple ranges, including buffered data from earlier calls.
             cache_before = stream._cache_bytes_read
-            backend_before = stream._backend_bytes_read
             result = read(*args)
-            provider._record_cache_read(
-                cache_bytes=stream._cache_bytes_read - cache_before,
-                backend_bytes=stream._backend_bytes_read - backend_before,
-            )
-            return result
-
-        result = read(*args)
-        size = byte_count(result)
-        if self._local_cache_hit:
-            provider._record_cache_read(cache_bytes=size)
+            cache_bytes = stream._cache_bytes_read - cache_before
         else:
-            provider._record_cache_read(backend_bytes=size)
+            result = read(*args)
+            cache_bytes = byte_count(result)
+        provider._record_cache_read(cache_bytes)
         return result
 
     def readable(self) -> bool:

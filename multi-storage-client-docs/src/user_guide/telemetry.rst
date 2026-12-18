@@ -328,8 +328,8 @@ Storage Provider
         * Operation End
 
    ``multistorageclient.request.sum``
-      The count of provider operation starts. Local read-cache lookups use
-      the ``cache`` provider label.
+      The count of provider operation starts. The ``cache`` provider label
+      counts application reads that deliver cached bytes.
 
       * Operations:
 
@@ -350,7 +350,8 @@ Storage Provider
 
       * Timestamp:
 
-        * Operation Start
+        * Operation Start for storage providers
+        * Read Completion for the local read cache
 
    ``multistorageclient.response.sum``
       The sum of operation ends.
@@ -378,8 +379,8 @@ Storage Provider
         * Operation End
 
    ``multistorageclient.data_size.sum``
-      The size of data transferred by provider operations. Delivered read
-      bytes for cache-enabled reads use the ``cache`` provider label.
+      The size of data transferred by provider operations. The ``cache``
+      provider label counts bytes delivered from the local cache.
 
       * Operations:
 
@@ -410,53 +411,45 @@ Local read-cache measurements use ``multistorageclient.provider=cache`` and
 ``multistorageclient.operation=read`` with the existing metrics configuration
 and workload attributes.
 
-* ``multistorageclient.request.sum`` counts lookups by
-  ``multistorageclient.cache.outcome`` (``hit`` or ``miss``). Whole-file reads
-  and opens count the file lookup. A range served from a whole cached file
-  also counts one file lookup. A chunk-backed range counts each chunk
-  separately, including chunks looked up for read-ahead. A chunk reused
-  after another reader fills it counts as a hit. Internal rechecks and a
-  direct backend fallback add no extra lookups.
-* ``multistorageclient.data_size.sum`` counts delivered bytes by
-  ``multistorageclient.cache.source`` (``cache`` or ``backend``) with
-  ``multistorageclient.status=success``. A mixed range can add bytes to both
-  sources. A successful direct fallback attributes its delivered bytes to
-  ``backend``. Prefetch and read-ahead keep each byte's source until the
-  application reads it.
+* ``multistorageclient.request.sum`` counts one request for each application
+  read that delivers cached bytes.
+* ``multistorageclient.data_size.sum`` counts the bytes that read delivers
+  from cache, with ``multistorageclient.status=success``.
+
+An 8 KiB read that delivers 6 KiB from cache records one cache request and
+6 KiB of cached data. The provider's counters still record the backend
+request and the full transfer, including any extra bytes fetched to fill a
+chunk. Backend-only reads, empty reads, and unconsumed prefetch produce no
+cache samples.
 
 Delivered bytes cover cache-enabled ``StorageClient.read()`` and binary
-``msc.open()`` reads, including iteration and ``readinto()``. Text-mode
-opens count file lookups. Decoding and newline translation can consume encoded
-bytes ahead of the characters returned, so text-mode reads contribute no
-delivered-byte samples. POSIX passthrough and reads that bypass the cache
-contribute neither cache lookups nor cache delivered bytes. Reads through an
-exported file descriptor or path occur outside the SDK file methods.
+``msc.open()`` reads, including iteration and ``readinto()``. Buffered bytes
+are counted as the application consumes them. Metrics omit text-mode reads
+because decoding and newline translation can read encoded bytes ahead of
+the characters returned. POSIX passthrough, reads that bypass the cache, and
+reads through exported file descriptors or paths also produce no cache samples.
 
 To view backend request and transfer totals in the bundled Grafana dashboard,
 use the **Provider** selector to choose the storage providers and leave out
 ``cache``. In custom PromQL queries, filter both counters with
-``multistorageclient_provider!="cache"``. Provider transfer totals include the
-full backend transfer for a cache fill. Cache byte totals measure only the
-portion read by the application.
+``multistorageclient_provider!="cache"``.
 
-For cache totals, select ``multistorageclient_provider="cache"``. These
-examples use a one-hour window. Apply the same workload filters and time
-window to both sources or outcomes.
+For cache-served totals, select ``multistorageclient_provider="cache"``
+and ``multistorageclient_operation="read"``. These examples show request
+and byte volume over a one-hour window.
 
 .. code-block:: text
 
-   sum by (multistorageclient_cache_outcome) (
-     increase(multistorageclient_request_sum{multistorageclient_provider="cache"}[1h])
+   sum(
+     increase(multistorageclient_request_sum{multistorageclient_provider="cache",multistorageclient_operation="read"}[1h])
    )
 
-   sum by (multistorageclient_cache_source) (
-     increase(multistorageclient_data_size_sum{multistorageclient_provider="cache"}[1h])
+   sum(
+     increase(multistorageclient_data_size_sum{multistorageclient_provider="cache",multistorageclient_operation="read"}[1h])
    )
 
-Compute the lookup hit rate as ``hits / (hits + misses)`` and the byte hit
-rate as ``cache_bytes / (cache_bytes + backend_bytes)``. Treat an absent
-outcome or source as zero when the other has samples. A zero total gives no
-hit rate for that window.
+These counters measure cache-served volume. Calculating a hit rate requires
+a separate total for application reads or delivered bytes.
 
 .. _usage-reporting:
 

@@ -58,20 +58,25 @@ def _metric_points(reader, name, unit=None):
     ]
 
 
-def _cache_byte_totals(reader):
-    return {
-        point.attributes["multistorageclient.cache.source"]: point.value
-        for point in _metric_points(reader, "multistorageclient.data_size.sum", unit="By")
-        if point.attributes["multistorageclient.provider"] == "cache"
-    }
-
-
-def _cache_lookup_points(reader):
-    return [
-        point
-        for point in _metric_points(reader, "multistorageclient.request.sum", unit="{request}")
-        if point.attributes["multistorageclient.provider"] == "cache"
-    ]
+def _cache_totals(reader):
+    totals = []
+    for name, unit in (("request", "{request}"), ("data_size", "By")):
+        points = [
+            point
+            for point in _metric_points(reader, f"multistorageclient.{name}.sum", unit)
+            if point.attributes["multistorageclient.provider"] == "cache"
+        ]
+        for point in points:
+            assert point.attributes["multistorageclient.operation"] == "read"
+            assert point.attributes["multistorageclient.version"]
+            assert point.attributes["job"] == "test-job"
+            assert "multistorageclient.cache.outcome" not in point.attributes
+            assert "multistorageclient.cache.source" not in point.attributes
+            if name == "data_size":
+                assert point.attributes["multistorageclient.status"] == "success"
+            assert point.value > 0
+        totals.append(sum(point.value for point in points))
+    return tuple(totals)
 
 
 @pytest.mark.parametrize("cache_metrics_client", [False, True], indirect=True, ids=["sync", "async"])
@@ -81,27 +86,22 @@ def test_cache_range_metrics_keep_backend_totals_separate(cache_metrics_client, 
     client.write("data.bin", b"x" * file_size)
     monkeypatch.setattr(client.delegate, "_is_posix_file_storage_provider", lambda: False)
     assert client.read("data.bin", Range(0, 16)) == b"x" * 16
-    crossing_range = Range(1024**2 - 8, 16)
-    assert client.read("data.bin", crossing_range) == b"x" * 16
-    assert client.read("data.bin", crossing_range) == b"x" * 16
+    crossing_range = Range(1024**2 - 6 * 1024, 8 * 1024)
+    provider = client._storage_provider
+    with patch.object(provider, "_record_cache_read", wraps=provider._record_cache_read) as record:
+        assert client.read("data.bin", crossing_range) == b"x" * crossing_range.size
+        record.assert_called_once_with(6 * 1024)
+    assert client.read("data.bin", crossing_range) == b"x" * crossing_range.size
 
     with patch.object(client._cache_manager, "_assemble_result_from_chunks", side_effect=OSError("cache failed")):
-        assert client.read("data.bin", crossing_range) == b"x" * 16
+        assert client.read("data.bin", crossing_range) == b"x" * crossing_range.size
 
     assert client.read("data.bin", Range(file_size - 3, 16)) == b"x" * 3
     with pytest.raises(FileNotFoundError):
         client.read("missing.bin")
 
-    client._storage_provider._shutdown_async_telemetry()
-    points = _cache_lookup_points(reader)
-    assert {point.attributes["multistorageclient.cache.outcome"]: point.value for point in points} == {
-        "hit": 5,
-        "miss": 4,
-    }
-    for point in points:
-        assert point.attributes["job"] == "test-job"
-        assert point.attributes["multistorageclient.operation"] == "read"
-        assert point.attributes["multistorageclient.version"]
+    provider._shutdown_async_telemetry()
+    assert _cache_totals(reader) == (2, 14 * 1024)
 
     def read_total(name):
         return sum(
@@ -112,14 +112,7 @@ def test_cache_range_metrics_keep_backend_totals_separate(cache_metrics_client, 
         )
 
     assert read_total("multistorageclient.request.sum") == 5
-    assert read_total("multistorageclient.data_size.sum") == file_size + 16
-    assert _cache_byte_totals(reader) == {"cache": 24, "backend": 43}
-    for point in _metric_points(reader, "multistorageclient.data_size.sum"):
-        assert point.attributes["job"] == "test-job"
-        if point.attributes["multistorageclient.provider"] == "cache":
-            assert point.attributes["multistorageclient.status"] == "success"
-        else:
-            assert "multistorageclient.cache.source" not in point.attributes
+    assert read_total("multistorageclient.data_size.sum") == file_size + crossing_range.size
 
 
 def test_cache_metrics_for_whole_reads_and_msc_open(cache_metrics_client, monkeypatch):
@@ -129,6 +122,9 @@ def test_cache_metrics_for_whole_reads_and_msc_open(cache_metrics_client, monkey
     assert client.read("whole.bin") == b"contents"
     monkeypatch.setattr(client.delegate, "_is_posix_file_storage_provider", lambda: False)
     monkeypatch.setattr(shortcuts, "resolve_storage_client", lambda url: (client, url.rsplit("/", 1)[-1]))
+    client.write("empty.bin", b"")
+    assert client.read("empty.bin") == client.read("empty.bin") == b""
+    assert _cache_totals(reader) == (0, 0)
 
     for _ in range(2):
         assert client.read("whole.bin") == b"contents"
@@ -143,22 +139,26 @@ def test_cache_metrics_for_whole_reads_and_msc_open(cache_metrics_client, monkey
     with msc.open("msc://data/prefetch.bin", disable_read_cache=True) as stream:
         assert stream.read() == b"contents"
 
-    points = _cache_lookup_points(reader)
-    assert {point.attributes["multistorageclient.cache.outcome"]: point.value for point in points} == {
-        "hit": 4,
-        "miss": 3,
-    }
-    assert _cache_byte_totals(reader) == {"cache": 20, "backend": 17}
+    assert _cache_totals(reader) == (5, 20)
 
 
 def test_cache_byte_metrics_count_only_binary_data_delivered_after_prefetch(cache_metrics_client, monkeypatch):
     client, reader = cache_metrics_client
     prefix = b"ab\ncd\nef\ngh\n"
-    client.write("prefetch.bin", prefix + b"x" * (2 * 1024**2))
+    content = prefix + b"x" * (2 * 1024**2)
+    client.write("prefetch.bin", content)
+    client.write("unused.bin", content)
     monkeypatch.setattr(client.delegate, "_is_posix_file_storage_provider", lambda: False)
-    monkeypatch.setattr(shortcuts, "resolve_storage_client", lambda url: (client, "prefetch.bin"))
+    monkeypatch.setattr(shortcuts, "resolve_storage_client", lambda url: (client, url.rsplit("/", 1)[-1]))
+
+    with msc.open("msc://data/unused.bin") as stream:
+        assert stream.seek(0) == 0
+    with msc.open("msc://data/prefetch.bin") as stream:
+        assert stream.read(4 * 1024) == content[: 4 * 1024]
+    assert _cache_totals(reader) == (0, 0)
 
     with msc.open("msc://data/prefetch.bin") as stream:
+        assert stream.read(0) == b""
         assert stream.read(1) == b"a"
         assert stream.readline() == b"b\n"
         assert next(stream) == b"cd\n"
@@ -166,18 +166,13 @@ def test_cache_byte_metrics_count_only_binary_data_delivered_after_prefetch(cach
         assert stream.readinto(buffer) == 3
         assert buffer == b"ef\n"
         assert stream.read(3) == b"gh\n"
-    assert _cache_byte_totals(reader) == {"backend": len(prefix)}
+    assert _cache_totals(reader) == (5, len(prefix))
 
     with msc.open("msc://data/prefetch.bin") as stream:
-        assert stream.read(4 * 1024) == (prefix + b"x" * (4 * 1024))[: 4 * 1024]
+        assert stream.read(4 * 1024) == content[: 4 * 1024]
     with msc.open("msc://data/prefetch.bin", mode="r", encoding="utf-8") as stream:
         assert stream.read(8) == prefix.decode()[:8]
-    assert _cache_byte_totals(reader) == {"backend": len(prefix), "cache": 4 * 1024}
-    points = _cache_lookup_points(reader)
-    assert {point.attributes["multistorageclient.cache.outcome"]: point.value for point in points} == {
-        "hit": 2,
-        "miss": 1,
-    }
+    assert _cache_totals(reader) == (6, len(prefix) + 4 * 1024)
 
 
 @pytest.mark.parametrize("direct_object_file", [False, True], ids=["msc-open", "object-file"])
@@ -189,6 +184,7 @@ def test_cache_byte_metrics_preserve_source_of_buffered_ranges(cache_metrics_cli
     monkeypatch.setattr(client.delegate, "_is_posix_file_storage_provider", lambda: False)
     monkeypatch.setattr(shortcuts, "resolve_storage_client", lambda url: (client, "buffered.bin"))
     assert client.read("buffered.bin", Range(0, 1)) == b"x"
+    assert _cache_totals(reader) == (0, 0)
 
     stream = (
         ObjectFile(client, "buffered.bin", prefetch_file=False)
@@ -198,15 +194,16 @@ def test_cache_byte_metrics_preserve_source_of_buffered_ranges(cache_metrics_cli
     with stream:
         stream.seek(cache_line_size - 3)
         assert stream.readline() == b"xxxb\n"
-        assert _cache_byte_totals(reader) == {"cache": 3, "backend": 3}
+        assert _cache_totals(reader) == (1, 3)
         assert stream.read(2) == b"ab"
-        assert _cache_byte_totals(reader) == {"cache": 3, "backend": 5}
+        assert _cache_totals(reader) == (1, 3)
         assert stream.readlines() == [b"cdefgh\n", b"xyz"]
         assert stream.readall() == b""
-        assert _cache_byte_totals(reader) == {"cache": 3, "backend": 15}
-        assert {
-            point.attributes["multistorageclient.cache.outcome"]: point.value for point in _cache_lookup_points(reader)
-        } == {"hit": 1, "miss": 2}
+        assert _cache_totals(reader) == (1, 3)
+
+        stream.seek(cache_line_size - 3)
+        assert stream.readlines() == [b"xxxb\n", b"abcdefgh\n", b"xyz"]
+        assert _cache_totals(reader) == (2, 3 + len(content[cache_line_size - 3 :]))
 
 
 def test_cache_metric_failure_does_not_fail_read(cache_metrics_client, monkeypatch):

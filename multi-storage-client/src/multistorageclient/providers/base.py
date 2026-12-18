@@ -210,8 +210,6 @@ class BaseStorageProvider(StorageProvider):
         OPERATION = "multistorageclient.operation"
         STATUS = "multistorageclient.status"
         FILE_MODE = "multistorageclient.file.mode"
-        CACHE_OUTCOME = "multistorageclient.cache.outcome"
-        CACHE_SOURCE = "multistorageclient.cache.source"
 
     class _Operation(Enum):
         READ = "read"
@@ -472,54 +470,41 @@ class BaseStorageProvider(StorageProvider):
             open_counter=open_counter,
         )
 
-    def _cache_read_bytes_enabled(self) -> bool:
+    def _cache_read_metrics_enabled(self) -> bool:
         try:
             if not self._metric_init_event.is_set():
                 self._init_metrics()
-            return self._metric_counters.get(Telemetry.CounterName.DATA_SIZE_SUM) is not None
+            return (
+                self._metric_counters.get(Telemetry.CounterName.REQUEST_SUM) is not None
+                or self._metric_counters.get(Telemetry.CounterName.DATA_SIZE_SUM) is not None
+            )
         except Exception:
             logger.warning("Failed to initialize cache read metrics", exc_info=True)
             return False
 
-    def _record_cache_read(
-        self, hits: int = 0, misses: int = 0, *, cache_bytes: int = 0, backend_bytes: int = 0
-    ) -> None:
-        """Record cache lookups and delivered bytes using the shared read counters."""
-        if not (hits or misses or cache_bytes or backend_bytes):
+    def _record_cache_read(self, cache_bytes: int) -> None:
+        """Record one application read and the cached bytes it delivered."""
+        if cache_bytes <= 0 or not self._cache_read_metrics_enabled():
             return
         try:
-            if not self._metric_init_event.is_set():
-                self._init_metrics()
-            if (
-                self._metric_counters.get(Telemetry.CounterName.REQUEST_SUM) is None
-                and self._metric_counters.get(Telemetry.CounterName.DATA_SIZE_SUM) is None
-            ):
-                return
             if self._async_metrics_enabled and self._metrics_queue is not None:
-                self._enqueue_metric(self._metrics_queue, {"cache_read": (hits, misses, cache_bytes, backend_bytes)})
+                self._enqueue_metric(self._metrics_queue, {"cache_read": cache_bytes})
             else:
-                self._record_cache_read_sync(hits, misses, cache_bytes, backend_bytes)
+                self._record_cache_read_sync(cache_bytes)
         except Exception:
             logger.warning("Failed to record cache read metric", exc_info=True)
 
-    def _record_cache_read_sync(self, hits: int, misses: int, cache_bytes: int, backend_bytes: int) -> None:
+    def _record_cache_read_sync(self, cache_bytes: int) -> None:
         attributes = {
             **(self._build_base_attributes(self._Operation.READ) or {}),
             self._AttributeName.PROVIDER.value: "cache",
         }
         request_counter = self._metric_counters.get(Telemetry.CounterName.REQUEST_SUM)
         if request_counter is not None:
-            for outcome, count in (("hit", hits), ("miss", misses)):
-                if count:
-                    request_counter.add(
-                        count, attributes={**attributes, self._AttributeName.CACHE_OUTCOME.value: outcome}
-                    )
+            request_counter.add(1, attributes=attributes)
         byte_counter = self._metric_counters.get(Telemetry.CounterName.DATA_SIZE_SUM)
-        if byte_counter is not None and (cache_bytes or backend_bytes):
-            attributes = self._build_status_attributes(attributes, error_type=None) or {}
-            for source, size in (("cache", cache_bytes), ("backend", backend_bytes)):
-                if size > 0:
-                    byte_counter.add(size, attributes={**attributes, self._AttributeName.CACHE_SOURCE.value: source})
+        if byte_counter is not None:
+            byte_counter.add(cache_bytes, attributes=self._build_status_attributes(attributes, error_type=None))
 
     def _record_file_descriptor_close(
         self,
@@ -627,7 +612,7 @@ class BaseStorageProvider(StorageProvider):
         """Record a metric synchronously (called from worker thread)."""
         try:
             if "cache_read" in metric_data:
-                self._record_cache_read_sync(*metric_data["cache_read"])
+                self._record_cache_read_sync(metric_data["cache_read"])
                 return
             self._record_metrics(
                 operation=metric_data["operation"],
