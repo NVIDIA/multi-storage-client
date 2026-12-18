@@ -34,7 +34,6 @@ import opentelemetry.util.types as api_types
 
 from multistorageclient_rust import RustRetryableError
 
-from ..caching.read_result import CacheReadOutcome
 from ..rust_utils import run_coroutine_sync
 from ..telemetry import Telemetry
 from ..telemetry.attributes.base import AttributesProvider, collect_attributes
@@ -477,42 +476,47 @@ class BaseStorageProvider(StorageProvider):
         try:
             if not self._metric_init_event.is_set():
                 self._init_metrics()
-            return self._metric_counters.get(Telemetry.CounterName.CACHE_READ_BYTES_SUM) is not None
+            return self._metric_counters.get(Telemetry.CounterName.DATA_SIZE_SUM) is not None
         except Exception:
             logger.warning("Failed to initialize cache read metrics", exc_info=True)
             return False
 
     def _record_cache_read(
-        self, outcome: CacheReadOutcome | None, cache_bytes: int = 0, backend_bytes: int = 0
+        self, hits: int = 0, misses: int = 0, *, cache_bytes: int = 0, backend_bytes: int = 0
     ) -> None:
-        """Record a cache outcome, delivered bytes, or both through Metrics v2."""
-        if outcome is None and not (cache_bytes or backend_bytes):
+        """Record cache lookups and delivered bytes using the shared read counters."""
+        if not (hits or misses or cache_bytes or backend_bytes):
             return
         try:
             if not self._metric_init_event.is_set():
                 self._init_metrics()
             if (
-                self._metric_counters.get(Telemetry.CounterName.CACHE_READ_SUM) is None
-                and self._metric_counters.get(Telemetry.CounterName.CACHE_READ_BYTES_SUM) is None
+                self._metric_counters.get(Telemetry.CounterName.REQUEST_SUM) is None
+                and self._metric_counters.get(Telemetry.CounterName.DATA_SIZE_SUM) is None
             ):
                 return
             if self._async_metrics_enabled and self._metrics_queue is not None:
-                self._enqueue_metric(self._metrics_queue, {"cache_read": (outcome, cache_bytes, backend_bytes)})
+                self._enqueue_metric(self._metrics_queue, {"cache_read": (hits, misses, cache_bytes, backend_bytes)})
             else:
-                self._record_cache_read_sync(outcome, cache_bytes, backend_bytes)
+                self._record_cache_read_sync(hits, misses, cache_bytes, backend_bytes)
         except Exception:
             logger.warning("Failed to record cache read metric", exc_info=True)
 
-    def _record_cache_read_sync(self, outcome: CacheReadOutcome | None, cache_bytes: int, backend_bytes: int) -> None:
-        attributes = self._build_base_attributes(self._Operation.READ) or {}
-        outcome_counter = self._metric_counters.get(Telemetry.CounterName.CACHE_READ_SUM)
-        if outcome is not None and outcome_counter is not None:
-            outcome_counter.add(
-                1,
-                attributes={**attributes, self._AttributeName.CACHE_OUTCOME.value: outcome.value},
-            )
-        byte_counter = self._metric_counters.get(Telemetry.CounterName.CACHE_READ_BYTES_SUM)
-        if byte_counter is not None:
+    def _record_cache_read_sync(self, hits: int, misses: int, cache_bytes: int, backend_bytes: int) -> None:
+        attributes = {
+            **(self._build_base_attributes(self._Operation.READ) or {}),
+            self._AttributeName.PROVIDER.value: "cache",
+        }
+        request_counter = self._metric_counters.get(Telemetry.CounterName.REQUEST_SUM)
+        if request_counter is not None:
+            for outcome, count in (("hit", hits), ("miss", misses)):
+                if count:
+                    request_counter.add(
+                        count, attributes={**attributes, self._AttributeName.CACHE_OUTCOME.value: outcome}
+                    )
+        byte_counter = self._metric_counters.get(Telemetry.CounterName.DATA_SIZE_SUM)
+        if byte_counter is not None and (cache_bytes or backend_bytes):
+            attributes = self._build_status_attributes(attributes, error_type=None) or {}
             for source, size in (("cache", cache_bytes), ("backend", backend_bytes)):
                 if size > 0:
                     byte_counter.add(size, attributes={**attributes, self._AttributeName.CACHE_SOURCE.value: source})

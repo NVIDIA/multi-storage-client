@@ -328,7 +328,8 @@ Storage Provider
         * Operation End
 
    ``multistorageclient.request.sum``
-      The sum of operation starts.
+      The count of provider operation starts. Local read-cache lookups use
+      the ``cache`` provider label.
 
       * Operations:
 
@@ -377,7 +378,8 @@ Storage Provider
         * Operation End
 
    ``multistorageclient.data_size.sum``
-      The data (object/file) size for all operations.
+      The size of data transferred by provider operations. Delivered read
+      bytes for cache-enabled reads use the ``cache`` provider label.
 
       * Operations:
 
@@ -404,58 +406,55 @@ Storage Provider
 Local Read Cache
 ----------------
 
-``multistorageclient.cache.read.sum`` is a monotonic counter measured in reads
-(``{read}``). It uses the existing ``opentelemetry.metrics`` configuration and
-includes MSC version, storage provider, operation (``read``), and configured
-workload attributes. The ``multistorageclient.cache.outcome`` attribute has three
-values:
+Local read-cache measurements use ``multistorageclient.provider=cache`` and
+``multistorageclient.operation=read`` with the existing metrics configuration
+and workload attributes.
 
-* ``hit`` means the cache supplied the entire result. This includes a chunk
-  filled by another reader before the current read needed to fetch it.
-* ``partial_hit`` means the cache supplied part of the result and the current
-  read fetched the rest from storage.
-* ``miss`` means storage supplied the entire result. This includes a successful
-  direct read after a cache failure.
+* ``multistorageclient.request.sum`` counts lookups by
+  ``multistorageclient.cache.outcome`` (``hit`` or ``miss``). Whole-file reads
+  and opens count the file lookup. A range served from a whole cached file
+  also counts one file lookup. A chunk-backed range counts each chunk
+  separately, including chunks looked up for read-ahead. A chunk reused
+  after another reader fills it counts as a hit. Internal rechecks and a
+  direct backend fallback add no extra lookups.
+* ``multistorageclient.data_size.sum`` counts delivered bytes by
+  ``multistorageclient.cache.source`` (``cache`` or ``backend``) with
+  ``multistorageclient.status=success``. A mixed range can add bytes to both
+  sources. A successful direct fallback attributes its delivered bytes to
+  ``backend``. Prefetch and read-ahead keep each byte's source until the
+  application reads it.
 
-``StorageClient.read()`` counts once per successful cache-enabled whole-object
-read or range read that returns data. A read-only ``msc.open()`` that opens or
-prefetches a whole cached file counts once when the file is ready. An on-demand
-``msc.open()`` counts the range reads it issues, including reads issued for
-buffering. Failed reads, POSIX passthrough, and
-operations that bypass the cache are excluded.
+Delivered bytes cover cache-enabled ``StorageClient.read()`` and binary
+``msc.open()`` reads, including iteration and ``readinto()``. Text-mode
+opens count file lookups. Decoding and newline translation can consume encoded
+bytes ahead of the characters returned, so text-mode reads contribute no
+delivered-byte samples. POSIX passthrough and reads that bypass the cache
+contribute neither cache lookups nor cache delivered bytes. Reads through an
+exported file descriptor or path occur outside the SDK file methods.
 
-Group this counter by outcome under the same workload and time filters as
-backend throughput. Divide the hit count by the sum of all three outcomes to
-get the full hit rate. Partial hits show how many reads reused cached data and
-still fetched from storage.
+To keep backend request and transfer totals, filter both counters with
+``multistorageclient_provider!="cache"`` in PromQL. Provider transfer totals
+include the full backend transfer for a cache fill. Cache byte totals measure
+only the portion read by the application.
 
-``multistorageclient.cache.read.bytes.sum`` is a monotonic counter measured in
-bytes (``By``). It uses the same metrics configuration and workload attributes.
-Its ``multistorageclient.cache.source`` attribute is ``cache`` for bytes supplied
-by the local cache, including chunks reused after a concurrent fill, or
-``backend`` for bytes fetched by the current read, including a direct-read fallback.
-A mixed range can add to both sources.
+For cache totals, select ``multistorageclient_provider="cache"``. These
+examples use a one-hour window. Apply the same workload filters and time
+window to both sources or outcomes.
 
-The byte counter measures bytes delivered by cache-enabled ``StorageClient.read()``
-and reads from binary ``msc.open()`` handles. It includes bytes returned by
-iteration and bytes copied into a caller's buffer by ``readinto()``. A cold open
-that prefetches a file attributes the bytes it later delivers to ``backend``.
-A warm open attributes delivered bytes to ``cache``. Read-ahead retains the source
-of each buffered portion until the application reads it. Provider request and
-byte metrics continue to measure backend I/O, including the full transfer
-when a larger chunk is fetched to satisfy a smaller read.
+.. code-block:: text
 
-Text-mode opens continue to emit read outcomes. They are excluded from the
-byte counter because decoding and newline translation can consume encoded
-bytes ahead of the characters delivered to the caller. POSIX passthrough and
-operations that bypass the cache are also excluded. Reads through an exported
-file descriptor or path occur outside the SDK file methods.
+   sum by (multistorageclient_cache_outcome) (
+     increase(multistorageclient_request_sum{multistorageclient_provider="cache"}[1h])
+   )
 
-For byte hit rate, sum the bytes for each source over the selected time window
-with the same workload filters. Treat an absent source as zero when the other
-source has samples. Compute
-``cache_bytes / (cache_bytes + backend_bytes)`` when the total is greater than
-zero. A zero total gives no byte hit rate for that window.
+   sum by (multistorageclient_cache_source) (
+     increase(multistorageclient_data_size_sum{multistorageclient_provider="cache"}[1h])
+   )
+
+Compute the lookup hit rate as ``hits / (hits + misses)`` and the byte hit
+rate as ``cache_bytes / (cache_bytes + backend_bytes)``. Treat an absent
+outcome or source as zero when the other has samples. A zero total gives no
+hit rate for that window.
 
 .. _usage-reporting:
 

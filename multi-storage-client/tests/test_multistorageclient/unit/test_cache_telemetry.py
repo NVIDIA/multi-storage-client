@@ -61,8 +61,17 @@ def _metric_points(reader, name, unit=None):
 def _cache_byte_totals(reader):
     return {
         point.attributes["multistorageclient.cache.source"]: point.value
-        for point in _metric_points(reader, "multistorageclient.cache.read.bytes.sum", unit="By")
+        for point in _metric_points(reader, "multistorageclient.data_size.sum", unit="By")
+        if point.attributes["multistorageclient.provider"] == "cache"
     }
+
+
+def _cache_lookup_points(reader):
+    return [
+        point
+        for point in _metric_points(reader, "multistorageclient.request.sum", unit="{request}")
+        if point.attributes["multistorageclient.provider"] == "cache"
+    ]
 
 
 @pytest.mark.parametrize("cache_metrics_client", [False, True], indirect=True, ids=["sync", "async"])
@@ -84,15 +93,13 @@ def test_cache_range_metrics_keep_backend_totals_separate(cache_metrics_client, 
         client.read("missing.bin")
 
     client._storage_provider._shutdown_async_telemetry()
-    points = _metric_points(reader, "multistorageclient.cache.read.sum")
+    points = _cache_lookup_points(reader)
     assert {point.attributes["multistorageclient.cache.outcome"]: point.value for point in points} == {
-        "hit": 1,
-        "partial_hit": 1,
-        "miss": 3,
+        "hit": 5,
+        "miss": 4,
     }
     for point in points:
         assert point.attributes["job"] == "test-job"
-        assert point.attributes["multistorageclient.provider"] == "file"
         assert point.attributes["multistorageclient.operation"] == "read"
         assert point.attributes["multistorageclient.version"]
 
@@ -101,14 +108,18 @@ def test_cache_range_metrics_keep_backend_totals_separate(cache_metrics_client, 
             point.value
             for point in _metric_points(reader, name)
             if point.attributes["multistorageclient.operation"] == "read"
+            and point.attributes["multistorageclient.provider"] != "cache"
         )
 
     assert read_total("multistorageclient.request.sum") == 5
     assert read_total("multistorageclient.data_size.sum") == file_size + 16
     assert _cache_byte_totals(reader) == {"cache": 24, "backend": 43}
-    for point in _metric_points(reader, "multistorageclient.cache.read.bytes.sum"):
+    for point in _metric_points(reader, "multistorageclient.data_size.sum"):
         assert point.attributes["job"] == "test-job"
-        assert point.attributes["multistorageclient.provider"] == "file"
+        if point.attributes["multistorageclient.provider"] == "cache":
+            assert point.attributes["multistorageclient.status"] == "success"
+        else:
+            assert "multistorageclient.cache.source" not in point.attributes
 
 
 def test_cache_metrics_for_whole_reads_and_msc_open(cache_metrics_client, monkeypatch):
@@ -124,6 +135,7 @@ def test_cache_metrics_for_whole_reads_and_msc_open(cache_metrics_client, monkey
         with msc.open("msc://data/prefetch.bin") as stream:
             assert stream.read(1) == b"c"
             assert stream.readall() == b"ontents"
+    assert client.read("whole.bin", Range(2, 3)) == b"nte"
     with msc.open("msc://data/on-demand.bin", prefetch_file=False) as stream:
         assert stream.read(0) == b""
         assert stream.read(1) == b"c"
@@ -131,12 +143,12 @@ def test_cache_metrics_for_whole_reads_and_msc_open(cache_metrics_client, monkey
     with msc.open("msc://data/prefetch.bin", disable_read_cache=True) as stream:
         assert stream.read() == b"contents"
 
-    points = _metric_points(reader, "multistorageclient.cache.read.sum")
+    points = _cache_lookup_points(reader)
     assert {point.attributes["multistorageclient.cache.outcome"]: point.value for point in points} == {
-        "hit": 3,
+        "hit": 4,
         "miss": 3,
     }
-    assert _cache_byte_totals(reader) == {"cache": 17, "backend": 17}
+    assert _cache_byte_totals(reader) == {"cache": 20, "backend": 17}
 
 
 def test_cache_byte_metrics_count_only_binary_data_delivered_after_prefetch(cache_metrics_client, monkeypatch):
@@ -161,7 +173,7 @@ def test_cache_byte_metrics_count_only_binary_data_delivered_after_prefetch(cach
     with msc.open("msc://data/prefetch.bin", mode="r", encoding="utf-8") as stream:
         assert stream.read(8) == prefix.decode()[:8]
     assert _cache_byte_totals(reader) == {"backend": len(prefix), "cache": 4 * 1024}
-    points = _metric_points(reader, "multistorageclient.cache.read.sum")
+    points = _cache_lookup_points(reader)
     assert {point.attributes["multistorageclient.cache.outcome"]: point.value for point in points} == {
         "hit": 2,
         "miss": 1,
@@ -192,6 +204,9 @@ def test_cache_byte_metrics_preserve_source_of_buffered_ranges(cache_metrics_cli
         assert stream.readlines() == [b"cdefgh\n", b"xyz"]
         assert stream.readall() == b""
         assert _cache_byte_totals(reader) == {"cache": 3, "backend": 15}
+        assert {
+            point.attributes["multistorageclient.cache.outcome"]: point.value for point in _cache_lookup_points(reader)
+        } == {"hit": 1, "miss": 2}
 
 
 def test_cache_metric_failure_does_not_fail_read(cache_metrics_client, monkeypatch):
@@ -199,11 +214,11 @@ def test_cache_metric_failure_does_not_fail_read(cache_metrics_client, monkeypat
     client.write("data.bin", b"contents")
     monkeypatch.setattr(client.delegate, "_is_posix_file_storage_provider", lambda: False)
     assert client.read("data.bin") == b"contents"
-    counter = client._storage_provider._metric_counters[Telemetry.CounterName.CACHE_READ_SUM]
+    counter = client._storage_provider._metric_counters[Telemetry.CounterName.REQUEST_SUM]
     with patch.object(counter, "add", side_effect=BrokenPipeError) as record:
         assert client.read("data.bin") == b"contents"
         record.assert_called_once()
-    counter = client._storage_provider._metric_counters[Telemetry.CounterName.CACHE_READ_BYTES_SUM]
+    counter = client._storage_provider._metric_counters[Telemetry.CounterName.DATA_SIZE_SUM]
     with patch.object(counter, "add", side_effect=BrokenPipeError) as record:
         assert client.read("data.bin") == b"contents"
         record.assert_called_once()

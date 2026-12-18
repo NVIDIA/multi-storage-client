@@ -34,7 +34,6 @@ from multistorageclient.caching.cache_config import (
     CacheConfig,
     EvictionPolicyConfig,
 )
-from multistorageclient.caching.read_result import CacheReadOutcome
 from multistorageclient.client.single import SingleStorageClient
 from multistorageclient.config import StorageClientConfig
 from multistorageclient.file import ObjectFile
@@ -57,7 +56,7 @@ def _cache_manager(tmpdir) -> CacheManager:
 
 
 @pytest.mark.parametrize("object_size", [512, 2 * 1024**2])
-def test_cache_range_outcome_accounts_for_concurrent_fill(tmp_path, object_size):
+def test_cache_range_lookup_accounts_for_concurrent_fill(tmp_path, object_size):
     cache = _cache_manager(tmp_path)
     provider = RangeAwareStorageProvider(b"x" * object_size)
     fetching = threading.Event()
@@ -77,28 +76,30 @@ def test_cache_range_outcome_accounts_for_concurrent_fill(tmp_path, object_size)
             second_reader_found_missing.set()
         return missing
 
-    def read():
-        return cache._read_range_with_outcome(
-            "data.bin", Range(0, 16), provider, None, None, SourceVersionCheckMode.DISABLE
+    def read(record_lookups):
+        return cache._read_range_with_source(
+            "data.bin", Range(0, 16), provider, None, None, SourceVersionCheckMode.DISABLE, record_lookups
         )
 
+    first_lookups = Mock()
+    second_lookups = Mock()
     with (
         patch.object(provider, "get_object", side_effect=wait_for_second_reader),
         patch.object(cache, "_identify_missing_chunks", side_effect=signal_missing_chunk),
         ThreadPoolExecutor(max_workers=2) as executor,
     ):
-        first = executor.submit(read)
+        first = executor.submit(read, first_lookups)
         assert fetching.wait(timeout=5)
-        second = executor.submit(read)
+        second = executor.submit(read, second_lookups)
         cold = first.result(timeout=10)
         warm = second.result(timeout=10)
         assert cold.data == warm.data == b"x" * 16
-        assert cold.outcome is CacheReadOutcome.MISS
-        assert warm.outcome is CacheReadOutcome.HIT
         assert cold.byte_counts() == (0, 16)
         assert warm.byte_counts() == (16, 0)
 
     assert provider.call_count == 1
+    first_lookups.assert_called_once_with(0, 1)
+    second_lookups.assert_called_once_with(1, 0)
 
 
 @pytest.mark.parametrize("policy", ["FIFO", "LRU", "MRU", "RANDOM", "NO_EVICTION"])

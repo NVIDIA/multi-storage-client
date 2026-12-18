@@ -26,7 +26,7 @@ from pathlib import PurePosixPath
 from typing import IO, Any, cast
 
 from ..cache import CacheManager
-from ..caching.read_result import CacheReadOutcome, CacheReadResult
+from ..caching.read_result import CacheReadResult
 from ..config import StorageClientConfig
 from ..constants import DEFAULT_SYNC_BATCH_SIZE, MEMORY_LOAD_LIMIT
 from ..file import ObjectFile, PosixFile
@@ -573,11 +573,14 @@ class SingleStorageClient(AbstractStorageClient):
             byte_range = Range(offset=offset, size=content_length - offset)
 
         if self._is_cache_enabled() and self._cache_manager:
-            result = self._read_with_cache(self._cache_manager, path, logical_path, byte_range, check_source_version)
-            if (byte_range is None or len(result.data) > 0) and isinstance(self._storage_provider, BaseStorageProvider):
-                self._storage_provider._record_cache_read(
-                    result.outcome, *(result.byte_counts() if record_bytes else (0, 0))
-                )
+            provider = self._storage_provider
+            record_lookups = provider._record_cache_read if isinstance(provider, BaseStorageProvider) else None
+            result = self._read_with_cache(
+                self._cache_manager, path, logical_path, byte_range, check_source_version, record_lookups
+            )
+            if record_bytes and isinstance(provider, BaseStorageProvider):
+                cache_bytes, backend_bytes = result.byte_counts()
+                provider._record_cache_read(cache_bytes=cache_bytes, backend_bytes=backend_bytes)
             return result
         elif self._replica_manager:
             # No cache, but replicas available
@@ -596,48 +599,54 @@ class SingleStorageClient(AbstractStorageClient):
         logical_path: str,
         byte_range: Range | None,
         check_source_version: SourceVersionCheckMode,
+        record_lookups: Callable[[int, int], None] | None,
     ) -> CacheReadResult:
         check_version = check_source_version == SourceVersionCheckMode.ENABLE or (
             check_source_version == SourceVersionCheckMode.INHERIT and cache.check_source_version()
         )
         if byte_range is None:
             source_version = self._get_source_version(logical_path) if check_version else None
-            return self._read_whole_file_with_cache(cache, path, source_version)
+            return self._read_whole_file_with_cache(cache, path, source_version, record_lookups)
 
         try:
             metadata = self._storage_provider.get_object_metadata(path) if check_version else None
             source_version = metadata.etag if metadata else None
             # Reuse metadata from version checking to cache whole-object ranges as a single file.
             if byte_range.offset == 0 and metadata and byte_range.size >= metadata.content_length:
-                result = self._read_whole_file_with_cache(cache, path, source_version)
-                return CacheReadResult(result.data[: metadata.content_length], result.outcome)
+                result = self._read_whole_file_with_cache(cache, path, source_version, record_lookups)
+                return CacheReadResult(result.data[: metadata.content_length], result.backend_ranges)
 
-            return cache._read_range_with_outcome(
+            return cache._read_range_with_source(
                 key=path,
                 byte_range=byte_range,
                 storage_provider=self._storage_provider,
                 source_version=source_version,
                 source_size=metadata.content_length if metadata else None,
                 check_source_version=check_source_version,
+                record_lookups=record_lookups,
             )
         except Exception:
-            return CacheReadResult(
-                self._storage_provider.get_object(path, byte_range=byte_range), CacheReadOutcome.MISS
-            )
+            return CacheReadResult.from_backend(self._storage_provider.get_object(path, byte_range=byte_range))
 
     def _read_whole_file_with_cache(
-        self, cache: CacheManager, path: str, source_version: str | None
+        self,
+        cache: CacheManager,
+        path: str,
+        source_version: str | None,
+        record_lookups: Callable[[int, int], None] | None,
     ) -> CacheReadResult:
         data = cache.read(path, source_version)
+        if record_lookups is not None:
+            record_lookups(int(data is not None), int(data is None))
         if data is not None:
-            return CacheReadResult(data, CacheReadOutcome.HIT)
+            return CacheReadResult(data, ())
         data = (
             self._read_from_replica_or_primary(path)
             if self._replica_manager
             else self._storage_provider.get_object(path)
         )
         cache.set(path, data, source_version)
-        return CacheReadResult(data, CacheReadOutcome.MISS)
+        return CacheReadResult.from_backend(data)
 
     def info(self, path: str, strict: bool = True) -> ObjectMetadata:
         """

@@ -33,7 +33,7 @@ from typing import IO, TYPE_CHECKING, Any, cast
 import xattr
 
 from .cache import CacheManager
-from .caching.read_result import CacheReadOutcome, CacheReadResult
+from .caching.read_result import CacheReadResult
 from .constants import MEMORY_LOAD_LIMIT
 from .instrumentation.utils import file_metrics
 from .providers.base import BaseStorageProvider
@@ -141,7 +141,7 @@ class RemoteFileReader(IOBase, IO[bytes]):
         # Convert bytes-like buffers to Python bytes to support operations like startswith().
         if isinstance(result.data, bytes):
             return result
-        return CacheReadResult(_ensure_bytes(result.data), result.outcome, result.backend_ranges)
+        return CacheReadResult(_ensure_bytes(result.data), result.backend_ranges)
 
     def _buffered_data(self, size: int) -> bytes:
         start = self._pos - self._buffer_start
@@ -153,7 +153,7 @@ class RemoteFileReader(IOBase, IO[bytes]):
         return self._buffer
 
     def _account_slice(self, result: CacheReadResult, start: int, size: int) -> None:
-        if result.outcome is not None:
+        if result.backend_ranges is not None:
             cache_bytes, backend_bytes = result.byte_counts(start, size)
             self._cache_bytes_read += cache_bytes
             self._backend_bytes_read += backend_bytes
@@ -437,7 +437,7 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
     _remote_path: str
     _storage_client: AbstractStorageClient
     _cache_manager: CacheManager | None = None
-    _local_cache_outcome: CacheReadOutcome | None = None
+    _local_cache_hit = False
     _cache_bytes_provider: BaseStorageProvider | None = None
 
     _local_path: str | None = None
@@ -527,7 +527,7 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                 if cached_file is not None:
                     self._file = cached_file
                     self._open_files.append(self._file)
-                    self._record_cache_open(CacheReadOutcome.HIT)
+                    self._record_cache_open(cached=True)
                     self._download_complete.set()
                 else:
                     # Cache miss or version check needed - fetch metadata and proceed with download
@@ -628,7 +628,7 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
             else:
                 source_version = None
 
-            outcome = CacheReadOutcome.HIT
+            cached = True
             if not self._cache_manager.contains(
                 key=self._remote_path, check_source_version=self._check_source_version, source_version=source_version
             ):
@@ -640,12 +640,13 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                         check_source_version=self._check_source_version,
                         source_version=source_version,
                     ):
+                        cached = False
+                        self._record_cache_open(cached=False)
                         # The process writes the file to a temporary file and move it to the cache directory.
                         temp_file_path = self._generate_temp_file_path()
                         try:
                             self._storage_client.download_file(self._remote_path, temp_file_path, self._object_metadata)
                             self._cache_manager.set(self._remote_path, temp_file_path, source_version)
-                            outcome = CacheReadOutcome.MISS
                         finally:
                             self._cleanup_temp_file(temp_file_path)
 
@@ -656,24 +657,25 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                 self._check_source_version,
                 encoding=self._text_encoding(),
             )
+            if cached:
+                self._record_cache_open(cached=file_object is not None)
             if file_object is None:
                 raise FileNotFoundError(f"Unexpected error, file not found at {self._remote_path}")
 
             self._file = file_object
             self._open_files.append(self._file)
-            self._record_cache_open(outcome)
         except Exception as error:
             self._download_error = error
         finally:
             self._download_complete.set()
 
-    def _record_cache_open(self, outcome: CacheReadOutcome) -> None:
+    def _record_cache_open(self, *, cached: bool) -> None:
         provider = self._storage_client._storage_provider
         if isinstance(provider, BaseStorageProvider):
-            provider._record_cache_read(outcome)
+            provider._record_cache_read(hits=int(cached), misses=int(not cached))
             if self._mode == "rb" and provider._cache_read_bytes_enabled():
                 self._cache_bytes_provider = provider
-                self._local_cache_outcome = outcome
+                self._local_cache_hit = cached
 
     def _generate_temp_file_path(self) -> str:
         """
@@ -803,16 +805,17 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
             backend_before = stream._backend_bytes_read
             result = read(*args)
             provider._record_cache_read(
-                None, stream._cache_bytes_read - cache_before, stream._backend_bytes_read - backend_before
+                cache_bytes=stream._cache_bytes_read - cache_before,
+                backend_bytes=stream._backend_bytes_read - backend_before,
             )
             return result
 
         result = read(*args)
         size = byte_count(result)
-        if self._local_cache_outcome is CacheReadOutcome.HIT:
-            provider._record_cache_read(None, cache_bytes=size)
+        if self._local_cache_hit:
+            provider._record_cache_read(cache_bytes=size)
         else:
-            provider._record_cache_read(None, backend_bytes=size)
+            provider._record_cache_read(backend_bytes=size)
         return result
 
     def readable(self) -> bool:

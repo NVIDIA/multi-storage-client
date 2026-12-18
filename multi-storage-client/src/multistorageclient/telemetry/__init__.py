@@ -112,8 +112,6 @@ class Telemetry:
         REQUEST_SUM = "multistorageclient.request.sum"
         RESPONSE_SUM = "multistorageclient.response.sum"
         DATA_SIZE_SUM = "multistorageclient.data_size.sum"
-        CACHE_READ_SUM = "multistorageclient.cache.read.sum"
-        CACHE_READ_BYTES_SUM = "multistorageclient.cache.read.bytes.sum"
 
     # https://opentelemetry.io/docs/specs/semconv/general/metrics#units
     _COUNTER_UNIT_MAPPING: ClassVar[dict[CounterName, str]] = {
@@ -123,8 +121,6 @@ class Telemetry:
         CounterName.RESPONSE_SUM: "{response}",
         # Bytes.
         CounterName.DATA_SIZE_SUM: "By",
-        CounterName.CACHE_READ_SUM: "{read}",
-        CounterName.CACHE_READ_BYTES_SUM: "By",
     }
 
     # https://opentelemetry.io/docs/specs/semconv/general/naming#metrics
