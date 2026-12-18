@@ -33,7 +33,7 @@ jobs:
           ref: refs/tags/${{ inputs.git_tag }}
       # Build cache.
       - id: build-cache
-        uses: actions/cache@v5.1.0
+        uses: actions/cache@v6.1.0
         with:
           key: ${{ github.job }}-${{ hashFiles('flake.lock', 'flake.nix', 'nix/**/*', 'pyproject.toml', 'uv.lock', 'multi-storage-client/**/*', 'multi-storage-client-docs/**/*') }}
           path: |
