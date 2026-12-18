@@ -21,10 +21,10 @@ jobs:
     runs-on: linux-amd64-cpu16
     steps:
       # Checkout.
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@v7.0.1
       # Build cache.
       - id: build-cache
-        uses: actions/cache@v5.1.0
+        uses: actions/cache@v6.1.0
         with:
           key: ${{ github.job }}-${{ hashFiles('.cachekeep', 'flake.lock', 'flake.nix', 'nix/**/*') }}
           path: |
@@ -47,10 +47,10 @@ jobs:
     runs-on: linux-amd64-cpu16
     steps:
       # Checkout.
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@v7.0.1
       # Build cache.
       - id: build-cache
-        uses: actions/cache@v5.1.0
+        uses: actions/cache@v6.1.0
         with:
           key: ${{ github.job }}-${{ hashFiles('.cachekeep', 'flake.lock', 'flake.nix', 'nix/**/*', 'multi-storage-explorer/**/*') }}
           path: |
@@ -84,10 +84,10 @@ jobs:
         shell: nix develop ${{ github.workspace }}#"\"${{ matrix.python-binary }}\"" --command bash -e {0}
     steps:
       # Checkout.
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@v7.0.1
       # Build cache.
       - id: build-cache
-        uses: actions/cache@v5.1.0
+        uses: actions/cache@v6.1.0
         with:
           key: ${{ github.job }}-${{ matrix.python-binary }}-${{ hashFiles('flake.lock', 'flake.nix', 'nix/**/*', 'pyproject.toml', 'uv.lock', 'multi-storage-explorer/**/*', 'multi-storage-client/**/*') }}
           path: |
@@ -129,10 +129,10 @@ jobs:
     runs-on: linux-amd64-cpu16
     steps:
       # Checkout.
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@v7.0.1
       # Build cache.
       - id: build-cache
-        uses: actions/cache@v5.1.0
+        uses: actions/cache@v6.1.0
         with:
           key: ${{ github.job }}-${{ hashFiles('.cachekeep', 'flake.lock', 'flake.nix', 'nix/**/*', 'multi-storage-client-rust/**/*') }}
           path: |
@@ -155,10 +155,10 @@ jobs:
     runs-on: linux-amd64-cpu16
     steps:
       # Checkout.
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@v7.0.1
       # Build cache.
       - id: build-cache
-        uses: actions/cache@v5.1.0
+        uses: actions/cache@v6.1.0
         with:
           key: ${{ github.job }}-${{ hashFiles('flake.lock', 'flake.nix', 'nix/**/*', 'pyproject.toml', 'uv.lock', 'multi-storage-client/**/*', 'multi-storage-client-docs/**/*') }}
           path: |
@@ -188,10 +188,10 @@ jobs:
     runs-on: linux-amd64-cpu16
     steps:
       # Checkout.
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@v7.0.1
       # Build cache.
       - id: build-cache
-        uses: actions/cache@v5.1.0
+        uses: actions/cache@v6.1.0
         with:
           key: ${{ github.job }}-${{ hashFiles('.cachekeep', 'flake.lock', 'flake.nix', 'nix/**/*', 'pyproject.toml', 'uv.lock', 'multi-storage-client-scripts/**/*') }}
           path: |
@@ -221,7 +221,7 @@ jobs:
     runs-on: linux-amd64-cpu16
     steps:
       # Checkout.
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@v7.0.1
       # Install Nix.
       - uses: DeterminateSystems/determinate-nix-action@v3.25.0
         with:

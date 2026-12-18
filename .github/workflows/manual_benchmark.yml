@@ -26,7 +26,7 @@ jobs:
         shell: nix develop ${{ github.workspace }}#"\"${{ matrix.python-binary }}\"" --command bash -e {0}
     steps:
       # Checkout.
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@v7.0.1
       # Install Nix.
       - uses: DeterminateSystems/determinate-nix-action@v3.25.0
         with:
