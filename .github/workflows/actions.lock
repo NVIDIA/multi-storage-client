@@ -5,26 +5,30 @@ version: 'v0.0.3'
 workflows:
     '.github/workflows/.beta.yml':
         - 'actions/checkout@v6.1.0'
-        - 'determinatesystems/determinate-nix-action@v3.24.2'
+        - 'determinatesystems/determinate-nix-action@v3.25.0'
     '.github/workflows/.github_pages.yml':
         - 'actions/cache@v5.1.0'
         - 'actions/checkout@v6.1.0'
-        - 'actions/upload-pages-artifact@v5.0.0'
-        - 'determinatesystems/determinate-nix-action@v3.24.2'
+        - 'actions/upload-pages-artifact@v5.0.1'
+        - 'determinatesystems/determinate-nix-action@v3.25.0'
     '.github/workflows/.production.yml':
         - 'actions/checkout@v6.1.0'
         - 'actions/download-artifact@v8.0.2'
-        - 'determinatesystems/determinate-nix-action@v3.24.2'
+        - 'determinatesystems/determinate-nix-action@v3.25.0'
     '.github/workflows/.pypi.yml':
         - 'actions/checkout@v6.1.0'
-        - 'determinatesystems/determinate-nix-action@v3.24.2'
+        - 'determinatesystems/determinate-nix-action@v3.25.0'
     '.github/workflows/.source.yml':
         - 'actions/cache@v5.1.0'
         - 'actions/checkout@v6.1.0'
         - 'actions/download-artifact@v8.0.2'
         - 'actions/upload-artifact@v7.0.2'
-        - 'determinatesystems/determinate-nix-action@v3.24.2'
+        - 'determinatesystems/determinate-nix-action@v3.25.0'
     '.github/workflows/default_branch.yml': []
+    '.github/workflows/manual_benchmark.yml':
+        - 'actions/checkout@v6.1.0'
+        - 'actions/upload-artifact@v7.0.2'
+        - 'determinatesystems/determinate-nix-action@v3.25.0'
     '.github/workflows/pull_request.yml':
         - 'actions/github-script@v9.0.0'
     '.github/workflows/release.yml': []
@@ -51,9 +55,9 @@ dependencies:
         commit: 'sha1-3a2844b7e9c422d3c10d287c895573f7108da1b3'
         owner_id: 44036562
         repo_id: 205262760
-    'actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f':
-        ref: 'v7.0.0'
-        commit: 'sha1-bbbca2ddaa5d8feaa63e36b76fdaad77386f024f'
+    'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a':
+        ref: 'v7.0.1'
+        commit: 'sha1-043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
         owner_id: 44036562
         repo_id: 192625955
     'actions/upload-artifact@v7.0.2':
@@ -61,23 +65,23 @@ dependencies:
         commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         owner_id: 44036562
         repo_id: 192625955
-    'actions/upload-pages-artifact@v5.0.0':
-        ref: 'v5.0.0'
-        commit: 'sha1-fc324d3547104276b827a68afc52ff2a11cc49c9'
+    'actions/upload-pages-artifact@v5.0.1':
+        ref: 'v5.0.1'
+        commit: 'sha1-184611a949513b20f61dfa428290541c8711cfdf'
         owner_id: 44036562
         repo_id: 496012378
         uses:
-            - 'actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f'
-    'determinatesystems/determinate-nix-action@v3.24.2':
-        ref: 'v3.24.2'
-        commit: 'sha1-16f94ba7aae399b9f9077c254b6719ec6de7e3e3'
+            - 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
+    'determinatesystems/determinate-nix-action@v3.25.0':
+        ref: 'v3.25.0'
+        commit: 'sha1-cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f'
         owner_id: 80991770
         repo_id: 983748827
         uses:
-            - 'determinatesystems/nix-installer-action@9383ce2bf08796b65508822f5982f49151badc4e'
-    'determinatesystems/nix-installer-action@9383ce2bf08796b65508822f5982f49151badc4e':
+            - 'determinatesystems/nix-installer-action@c8249a3f7a40404c74628cf4686960563414c544'
+    'determinatesystems/nix-installer-action@c8249a3f7a40404c74628cf4686960563414c544':
         ref: 'main'
-        commit: 'sha1-9383ce2bf08796b65508822f5982f49151badc4e'
+        commit: 'sha1-c8249a3f7a40404c74628cf4686960563414c544'
         owner_id: 80991770
         repo_id: 588678074
     'slackapi/slack-github-action@v2.1.1':
