@@ -13,7 +13,7 @@ updates:
     schedule:
       interval: weekly
     groups:
-      all:
+      cargo:
         patterns:
           - "*"
     open-pull-requests-limit: 1
@@ -24,7 +24,7 @@ updates:
     schedule:
       interval: weekly
     groups:
-      all:
+      github-actions:
         patterns:
           - "*"
     open-pull-requests-limit: 1
@@ -34,7 +34,7 @@ updates:
     schedule:
       interval: weekly
     groups:
-      all:
+      nix:
         patterns:
           - "*"
     open-pull-requests-limit: 1
@@ -44,7 +44,7 @@ updates:
     schedule:
       interval: weekly
     groups:
-      all:
+      npm:
         patterns:
           - "*"
     open-pull-requests-limit: 1
@@ -55,7 +55,7 @@ updates:
     schedule:
       interval: weekly
     groups:
-      all:
+      uv:
         patterns:
           - "*"
     open-pull-requests-limit: 1
