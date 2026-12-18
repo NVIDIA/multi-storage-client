@@ -1588,16 +1588,6 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "md-5"
-version = "0.10.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
-dependencies = [
- "cfg-if",
- "digest 0.10.7",
-]
-
-[[package]]
-name = "md-5"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
@@ -1667,7 +1657,7 @@ dependencies = [
  "http-body-util",
  "jmespath",
  "log",
- "md-5 0.10.6",
+ "md-5",
  "mime_guess",
  "object_store",
  "quick-xml 0.38.4",
@@ -1754,7 +1744,7 @@ dependencies = [
  "humantime",
  "hyper",
  "itertools",
- "md-5 0.11.0",
+ "md-5",
  "parking_lot",
  "percent-encoding",
  "quick-xml 0.41.0",
