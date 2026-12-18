@@ -53,7 +53,7 @@
                     "uid": "${metrics_source}"
                 },
                 "label": "Provider",
-                "query": "label_values(multistorageclient_request_sum{multistorageclient_provider!=\"cache\"}, multistorageclient_provider)",
+                "query": "label_values(multistorageclient_provider)",
                 "refresh": 2,
                 "sort": 1
             },
@@ -216,7 +216,7 @@
             },
             "targets": [
                 {
-                    "expr": "sum by(multistorageclient_operation) (increase(multistorageclient_request_sum{multistorageclient_version=~\"${version}\", multistorageclient_provider=~\"${provider}\", multistorageclient_provider!=\"cache\", multistorageclient_operation=~\"${operation}\", cluster=~\"${cluster}\", node=~\"${node}\"}[$__rate_interval]))",
+                    "expr": "sum by(multistorageclient_operation) (increase(multistorageclient_request_sum{multistorageclient_version=~\"${version}\", multistorageclient_provider=~\"${provider}\", multistorageclient_operation=~\"${operation}\", cluster=~\"${cluster}\", node=~\"${node}\"}[$__rate_interval]))",
                     "refId": "",
                     "datasource": {
                         "type": "prometheus",
@@ -274,7 +274,7 @@
             },
             "targets": [
                 {
-                    "expr": "sum by(multistorageclient_operation) (rate(multistorageclient_request_sum{multistorageclient_version=~\"${version}\", multistorageclient_provider=~\"${provider}\", multistorageclient_provider!=\"cache\", multistorageclient_operation=~\"${operation}\", cluster=~\"${cluster}\", node=~\"${node}\"}[$__rate_interval]))",
+                    "expr": "sum by(multistorageclient_operation) (rate(multistorageclient_request_sum{multistorageclient_version=~\"${version}\", multistorageclient_provider=~\"${provider}\", multistorageclient_operation=~\"${operation}\", cluster=~\"${cluster}\", node=~\"${node}\"}[$__rate_interval]))",
                     "refId": "",
                     "datasource": {
                         "type": "prometheus",
@@ -448,7 +448,7 @@
             },
             "targets": [
                 {
-                    "expr": "sum by(multistorageclient_operation, multistorageclient_status) (increase(multistorageclient_data_size_sum{multistorageclient_version=~\"${version}\", multistorageclient_provider=~\"${provider}\", multistorageclient_provider!=\"cache\", multistorageclient_operation=~\"${operation}\", multistorageclient_status=~\"${status}\", cluster=~\"${cluster}\", node=~\"${node}\"}[$__rate_interval]))",
+                    "expr": "sum by(multistorageclient_operation, multistorageclient_status) (increase(multistorageclient_data_size_sum{multistorageclient_version=~\"${version}\", multistorageclient_provider=~\"${provider}\", multistorageclient_operation=~\"${operation}\", multistorageclient_status=~\"${status}\", cluster=~\"${cluster}\", node=~\"${node}\"}[$__rate_interval]))",
                     "refId": "",
                     "datasource": {
                         "type": "prometheus",
@@ -506,7 +506,7 @@
             },
             "targets": [
                 {
-                    "expr": "sum by(multistorageclient_operation, multistorageclient_status) (rate(multistorageclient_data_size_sum{multistorageclient_version=~\"${version}\", multistorageclient_provider=~\"${provider}\", multistorageclient_provider!=\"cache\", multistorageclient_operation=~\"${operation}\", multistorageclient_status=~\"${status}\", cluster=~\"${cluster}\", node=~\"${node}\"}[$__rate_interval]))",
+                    "expr": "sum by(multistorageclient_operation, multistorageclient_status) (rate(multistorageclient_data_size_sum{multistorageclient_version=~\"${version}\", multistorageclient_provider=~\"${provider}\", multistorageclient_operation=~\"${operation}\", multistorageclient_status=~\"${status}\", cluster=~\"${cluster}\", node=~\"${node}\"}[$__rate_interval]))",
                     "refId": "",
                     "datasource": {
                         "type": "prometheus",

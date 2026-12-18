@@ -543,6 +543,7 @@ class CacheManager:
         self,
         cache_path: str,
         original_key: str,
+        byte_range: Range,
         start_chunk: int,
         end_chunk: int,
         configured_cache_line_size: int,
@@ -551,8 +552,8 @@ class CacheManager:
         source_size: int | None,
         check_source_version: SourceVersionCheckMode,
         record_lookups: Callable[[int, int], None] | None,
-    ) -> builtins.set[int]:
-        """Fill missing chunks and return the indices downloaded by this read."""
+    ) -> builtins.set[int] | CacheReadResult:
+        """Fill missing chunks or serve the range from a concurrently cached whole file."""
 
         # Identify which chunks need to be downloaded
         chunks_to_download = self._identify_missing_chunks(
@@ -561,25 +562,39 @@ class CacheManager:
 
         # Download missing chunks with minimal locking
         downloaded = set()
+        lookups = max(0, end_chunk - start_chunk + 1)
         misses = len(chunks_to_download)
         try:
             for chunk_idx in chunks_to_download:
-                if self._download_single_chunk(
-                    cache_path,
-                    original_key,
-                    chunk_idx,
-                    configured_cache_line_size,
-                    storage_provider,
-                    source_version,
-                    source_size,
-                    check_source_version,
-                ):
+                chunk_path = self._get_chunk_path(cache_path, chunk_idx)
+                chunk_lock_key = f"{cache_path}#chunk{chunk_idx}"
+                with self.acquire_lock(os.path.relpath(chunk_lock_key, self._get_cache_dir())):
+                    if os.path.exists(chunk_path):
+                        misses -= 1
+                        continue
+
+                    if chunk_idx == 0:
+                        data = self._read_range_from_full_cached_file(
+                            cache_path, byte_range, source_version, check_source_version
+                        )
+                        if data is not None:
+                            lookups, misses = 1, 0
+                            return CacheReadResult(data, ())
+
+                    self._fetch_and_cache_chunk(
+                        cache_path,
+                        original_key,
+                        chunk_idx,
+                        configured_cache_line_size,
+                        storage_provider,
+                        source_version,
+                        source_size,
+                    )
+                    self._cleanup_lock_file(chunk_lock_key)
                     downloaded.add(chunk_idx)
-                else:
-                    misses -= 1
         finally:
             if record_lookups is not None:
-                record_lookups(max(0, end_chunk - start_chunk + 1) - misses, misses)
+                record_lookups(lookups - misses, misses)
         return downloaded
 
     def _identify_missing_chunks(
@@ -632,53 +647,6 @@ class CacheManager:
             os.unlink(chunk_path)
         except OSError:
             pass
-
-    def _download_single_chunk(
-        self,
-        cache_path: str,
-        original_key: str,
-        chunk_idx: int,
-        cache_line_size: int,
-        storage_provider,
-        source_version: str | None,
-        source_size: int | None,
-        check_source_version: SourceVersionCheckMode,
-    ) -> bool:
-        """Download and cache a single chunk with proper locking.
-
-        :param cache_path: The base cache path for the original file
-        :param original_key: The original key for the object
-        :param chunk_idx: The index of the chunk (0-based)
-        :param cache_line_size: The size of each chunk in bytes
-        :param storage_provider: The storage provider to fetch the chunk from
-        :param source_version: The source version of the object
-
-        This method downloads a single chunk from the storage provider and caches it locally.
-        It also sets the appropriate metadata on the chunk file.
-
-        If the chunk already exists, it is not downloaded again.
-
-        Return whether this read fetched the chunk. Another reader may have filled it
-        or promoted its first chunk to a whole file while we waited for the lock.
-        """
-        chunk_path = self._get_chunk_path(cache_path, chunk_idx)
-        chunk_lock_key = f"{cache_path}#chunk{chunk_idx}"
-
-        with self.acquire_lock(os.path.relpath(chunk_lock_key, self._get_cache_dir())):
-            # Double-check if chunk was created by another thread
-            if os.path.exists(chunk_path) or (
-                chunk_idx == 0 and self._is_full_cached_file_valid(cache_path, source_version, check_source_version)
-            ):
-                return False
-
-            # Fetch and cache the chunk
-            self._fetch_and_cache_chunk(
-                cache_path, original_key, chunk_idx, cache_line_size, storage_provider, source_version, source_size
-            )
-
-            # Clean up lock file
-            self._cleanup_lock_file(chunk_lock_key)
-            return True
 
     def _fetch_and_cache_chunk(
         self,
@@ -961,19 +929,30 @@ class CacheManager:
             except OSError:
                 pass
 
-    def _is_full_cached_file_valid(
-        self, cache_path: str, source_version: str | None, check_source_version: SourceVersionCheckMode
-    ) -> bool:
-        if not os.path.exists(cache_path):
-            return False
-        if source_version:
-            try:
-                return _xattr.getxattr(cache_path, "user.etag").decode("utf-8") == source_version
-            except (OSError, AttributeError):
-                return False
-        return check_source_version == SourceVersionCheckMode.DISABLE or (
-            check_source_version == SourceVersionCheckMode.INHERIT and not self.check_source_version()
+    def _read_range_from_full_cached_file(
+        self,
+        cache_path: str,
+        byte_range: Range,
+        source_version: str | None,
+        check_source_version: SourceVersionCheckMode,
+    ) -> bytes | None:
+        """Validate and read the range using the same open file."""
+        check_enabled = check_source_version == SourceVersionCheckMode.ENABLE or (
+            check_source_version == SourceVersionCheckMode.INHERIT and self.check_source_version()
         )
+        if not source_version and check_enabled:
+            return None
+
+        try:
+            with open(cache_path, "rb") as file:
+                if source_version and _xattr.getxattr(file.fileno(), "user.etag") != source_version.encode("utf-8"):
+                    return None
+                file.seek(byte_range.offset)
+                data = file.read(byte_range.size)
+            self._update_access_time(cache_path)
+            return data
+        except (OSError, AttributeError):
+            return None
 
     def _read_range_with_source(
         self,
@@ -987,19 +966,11 @@ class CacheManager:
     ) -> CacheReadResult:
         """Read a range, record file or chunk lookups, and track the returned byte sources."""
         cache_path = self._get_cache_file_path(key)
-        if self._is_full_cached_file_valid(cache_path, source_version, check_source_version):
-            try:
-                with open(cache_path, "rb") as f:
-                    f.seek(byte_range.offset)
-                    data = f.read(byte_range.size)
-                self._update_access_time(cache_path)
-            except (OSError, AttributeError):
-                # xattrs not supported or file corrupted, fall through to chunking
-                pass
-            else:
-                if record_lookups is not None:
-                    record_lookups(1, 0)
-                return CacheReadResult(data, ())
+        data = self._read_range_from_full_cached_file(cache_path, byte_range, source_version, check_source_version)
+        if data is not None:
+            if record_lookups is not None:
+                record_lookups(1, 0)
+            return CacheReadResult(data, ())
 
         return self._read_range(
             cache_path,
@@ -1034,6 +1005,7 @@ class CacheManager:
             downloaded = self._download_missing_chunks(
                 cache_path,
                 key,
+                byte_range,
                 start_chunk,
                 end_chunk,
                 cache_line_size,
@@ -1043,6 +1015,8 @@ class CacheManager:
                 check_source_version,
                 record_lookups,
             )
+            if isinstance(downloaded, CacheReadResult):
+                return downloaded
 
             # Step 2: Assemble result from cached chunks (streaming)
             return self._assemble_result_from_chunks(

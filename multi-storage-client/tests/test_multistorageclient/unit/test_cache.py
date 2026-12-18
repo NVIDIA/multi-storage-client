@@ -102,6 +102,71 @@ def test_cache_range_lookup_accounts_for_concurrent_fill(tmp_path, object_size):
     second_lookups.assert_called_once_with(1, 0)
 
 
+@pytest.mark.parametrize("cached_at_start", [True, False])
+def test_range_read_uses_same_file_for_version_check_and_data(tmp_path, cached_at_start):
+    cache = _cache_manager(tmp_path)
+    key = "data.bin"
+    data = b"x" * (2 * 1024**2)
+    provider = RangeAwareStorageProvider(data)
+    record_lookups = Mock()
+    identify_missing = cache._identify_missing_chunks
+    getxattr = _xattr.getxattr
+
+    def publish_after_lookup(*args, **kwargs):
+        missing = identify_missing(*args, **kwargs)
+        cache.set(key, data, source_version="v1")
+        return missing
+
+    def replace_after_version_check(path, name):
+        value = getxattr(path, name)
+        if name == "user.etag" and value == b"v1":
+            cache.set(key, b"y" * len(data), source_version="v2")
+        return value
+
+    if cached_at_start:
+        cache.set(key, data, source_version="v1")
+
+    with (
+        patch.object(cache, "_identify_missing_chunks", side_effect=publish_after_lookup),
+        patch.object(_xattr, "getxattr", side_effect=replace_after_version_check),
+    ):
+        result = cache._read_range_with_source(
+            key, Range(0, 16), provider, "v1", len(data), SourceVersionCheckMode.ENABLE, record_lookups
+        )
+
+    assert _xattr.getxattr(cache._get_cache_file_path(key), "user.etag") == b"v2"
+    assert result.data == data[:16]
+    assert result.byte_counts() == (16, 0)
+    assert provider.call_count == 0
+    record_lookups.assert_called_once_with(1, 0)
+
+
+@pytest.mark.parametrize("size", [32, 1024**2])
+def test_range_read_handles_eof_in_concurrently_published_whole_file(tmp_path, size):
+    cache = _cache_manager(tmp_path)
+    key = "data.bin"
+    data = b"x" * 512
+    provider = RangeAwareStorageProvider(data)
+    record_lookups = Mock()
+    identify_missing = cache._identify_missing_chunks
+
+    def publish_after_lookup(*args, **kwargs):
+        missing = identify_missing(*args, **kwargs)
+        cache.set(key, data, source_version="v1")
+        return missing
+
+    with patch.object(cache, "_identify_missing_chunks", side_effect=publish_after_lookup):
+        result = cache._read_range_with_source(
+            key, Range(500, size), provider, "v1", len(data), SourceVersionCheckMode.ENABLE, record_lookups
+        )
+
+    assert result.data == data[500:]
+    assert result.byte_counts() == (12, 0)
+    assert provider.call_count == 0
+    assert cache.contains(key, source_version="v1")
+    record_lookups.assert_called_once_with(1, 0)
+
+
 @pytest.mark.parametrize("policy", ["FIFO", "LRU", "MRU", "RANDOM", "NO_EVICTION"])
 def test_update_access_time_only_for_access_based_eviction(tmpdir, policy):
     cache_manager = CacheManager(

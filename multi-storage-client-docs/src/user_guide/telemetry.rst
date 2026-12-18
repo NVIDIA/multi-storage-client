@@ -432,10 +432,12 @@ delivered-byte samples. POSIX passthrough and reads that bypass the cache
 contribute neither cache lookups nor cache delivered bytes. Reads through an
 exported file descriptor or path occur outside the SDK file methods.
 
-To keep backend request and transfer totals, filter both counters with
-``multistorageclient_provider!="cache"`` in PromQL. Provider transfer totals
-include the full backend transfer for a cache fill. Cache byte totals measure
-only the portion read by the application.
+To view backend request and transfer totals in the bundled Grafana dashboard,
+use the **Provider** selector to choose the storage providers and leave out
+``cache``. In custom PromQL queries, filter both counters with
+``multistorageclient_provider!="cache"``. Provider transfer totals include the
+full backend transfer for a cache fill. Cache byte totals measure only the
+portion read by the application.
 
 For cache totals, select ``multistorageclient_provider="cache"``. These
 examples use a one-hour window. Apply the same workload filters and time
