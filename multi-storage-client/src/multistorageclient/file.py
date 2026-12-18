@@ -33,6 +33,7 @@ from typing import IO, TYPE_CHECKING, Any, cast
 import xattr
 
 from .cache import CacheManager
+from .caching.read_result import CacheReadResult
 from .constants import MEMORY_LOAD_LIMIT
 from .instrumentation.utils import file_metrics
 from .providers.base import BaseStorageProvider
@@ -68,9 +69,11 @@ class RemoteFileReader(IOBase, IO[bytes]):
         self._pos = 0
         self._storage_client = storage_client
         self._check_source_version = check_source_version
-        self._buffer = b""
+        self._buffer = CacheReadResult(b"")
         self._buffer_start = 0
         self._buffer_size = 0
+        self._read_with_source: Callable[[str, Range, SourceVersionCheckMode], CacheReadResult] | None = None
+        self._cache_bytes_read = 0
         configured_size = os.environ.get("MSC_REMOTE_READ_BUFFER_SIZE", str(_DEFAULT_REMOTE_READ_BUFFER_SIZE))
         if (
             configured_size != "0"
@@ -117,31 +120,40 @@ class RemoteFileReader(IOBase, IO[bytes]):
             raise ValueError(f"invalid whence ({whence}, should be 0, 1 or 2)")
         self._pos = position
         if not self._buffer_size:
-            self._buffer = b""
+            self._buffer = CacheReadResult(b"")
         return self._pos
 
     def tell(self) -> int:
         self._check_open()
         return self._pos
 
-    def _read_range(self, offset: int, size: int) -> bytes:
-        data = self._storage_client.read(
-            self._remote_path,
-            byte_range=Range(offset=offset, size=size),
-            check_source_version=self._check_source_version,
-        )
+    def _read_range(self, offset: int, size: int) -> CacheReadResult:
+        byte_range = Range(offset=offset, size=size)
+        if self._read_with_source is not None:
+            result = self._read_with_source(self._remote_path, byte_range, self._check_source_version)
+        else:
+            result = CacheReadResult(
+                self._storage_client.read(
+                    self._remote_path, byte_range=byte_range, check_source_version=self._check_source_version
+                )
+            )
         # Convert bytes-like buffers to Python bytes to support operations like startswith().
-        return _ensure_bytes(data)
+        if isinstance(result.data, bytes):
+            return result
+        return CacheReadResult(_ensure_bytes(result.data), result.cached_ranges)
 
     def _buffered_data(self, size: int) -> bytes:
         start = self._pos - self._buffer_start
-        return self._buffer[start : start + size] if start >= 0 else b""
+        return self._buffer.data[start : start + size] if start >= 0 else b""
 
-    def _fill_buffer(self, offset: int, size: int) -> bytes:
-        data = self._read_range(offset, min(size, self._file_size - offset))
-        self._buffer = data
+    def _fill_buffer(self, offset: int, size: int) -> CacheReadResult:
+        self._buffer = self._read_range(offset, min(size, self._file_size - offset))
         self._buffer_start = offset
-        return data
+        return self._buffer
+
+    def _account_slice(self, result: CacheReadResult, start: int, size: int) -> None:
+        if self._read_with_source is not None:
+            self._cache_bytes_read += result.cached_bytes(start, size)
 
     def read(self, size: int | None = -1) -> bytes:
         """Read up to ``size`` bytes from the current position."""
@@ -152,13 +164,19 @@ class RemoteFileReader(IOBase, IO[bytes]):
             return b""
         length = available if size < 0 else min(size, available)
         data = self._buffered_data(length)
+        if data:
+            self._account_slice(self._buffer, self._pos - self._buffer_start, len(data))
         remaining = length - len(data)
         if remaining:
             offset = self._pos + len(data)
             if size >= 0 and length < self._buffer_size:
-                data += self._fill_buffer(offset, self._buffer_size)[:remaining]
+                result = self._fill_buffer(offset, self._buffer_size)
+                tail = result.data[:remaining]
             else:
-                data += self._read_range(offset, remaining)
+                result = self._read_range(offset, remaining)
+                tail = result.data
+            self._account_slice(result, 0, len(tail))
+            data += tail
         self._pos += len(data)
         return data
 
@@ -182,13 +200,14 @@ class RemoteFileReader(IOBase, IO[bytes]):
         while remaining > 0:
             start = 0
             if self._check_source_version == SourceVersionCheckMode.ENABLE:
-                data = self._read_range(self._pos, min(remaining, io.DEFAULT_BUFFER_SIZE))
+                result = self._read_range(self._pos, min(remaining, io.DEFAULT_BUFFER_SIZE))
             else:
-                data = self._buffer
+                result = self._buffer
                 start = self._pos - self._buffer_start
-                if not 0 <= start < len(data):
-                    data = self._fill_buffer(self._pos, self._buffer_size or io.DEFAULT_BUFFER_SIZE)
+                if not 0 <= start < len(result.data):
+                    result = self._fill_buffer(self._pos, self._buffer_size or io.DEFAULT_BUFFER_SIZE)
                     start = 0
+            data = result.data
             if not data:
                 break
             end = min(start + remaining, len(data))
@@ -197,6 +216,7 @@ class RemoteFileReader(IOBase, IO[bytes]):
                 end = newline + 1
             chunks.append(data[start:end])
             count = end - start
+            self._account_slice(result, start, count)
             self._pos += count
             if newline >= 0:
                 break
@@ -211,9 +231,9 @@ class RemoteFileReader(IOBase, IO[bytes]):
             return b""
         if self._check_source_version == SourceVersionCheckMode.ENABLE:
             length = min(size, io.DEFAULT_BUFFER_SIZE) if size > 0 else io.DEFAULT_BUFFER_SIZE
-            return self._read_range(self._pos, min(available, length))
+            return self._read_range(self._pos, min(available, length)).data
         data = self._buffered_data(available)
-        return data or self._fill_buffer(self._pos, self._buffer_size or io.DEFAULT_BUFFER_SIZE)
+        return data or self._fill_buffer(self._pos, self._buffer_size or io.DEFAULT_BUFFER_SIZE).data
 
     @property
     def mode(self) -> str:
@@ -240,7 +260,7 @@ class RemoteFileReader(IOBase, IO[bytes]):
     def close(self) -> None:
         """Close the reader and release its temporary file descriptor."""
         super().close()
-        self._buffer = b""
+        self._buffer = CacheReadResult(b"")
         # Clean up temporary file descriptor if it was created
         if hasattr(self, "_temp_fd_holder"):
             self._temp_fd_holder.close()
@@ -414,6 +434,7 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
     _remote_path: str
     _storage_client: AbstractStorageClient
     _cache_manager: CacheManager | None = None
+    _cache_bytes_provider: BaseStorageProvider | None = None
 
     _local_path: str | None = None
     _attributes: dict[str, Any] | None = None
@@ -491,28 +512,19 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                     and self._cache_manager.check_source_version()
                 )
 
-                if not need_version_check and self._cache_manager.contains(
-                    self._remote_path, check_source_version=SourceVersionCheckMode.DISABLE
-                ):
-                    # Cache hit with no version check - open directly from cache
+                cached_file = None
+                if not need_version_check:
                     cached_file = self._cache_manager.open(
                         self._remote_path,
                         mode=self._mode,
                         check_source_version=SourceVersionCheckMode.DISABLE,
                         encoding=self._text_encoding(),
                     )
-                    if cached_file is not None:
-                        self._file = cached_file
-                        self._open_files.append(self._file)
-                        self._download_complete.set()
-                    else:
-                        # Unexpected cache failure - fetch metadata and proceed with download
-                        self._object_metadata = self._storage_client.info(self._remote_path)
-                        if self._prefetch_file or self._mode == "r":
-                            self._download_thread = threading.Thread(target=self._download_file)
-                            self._download_thread.start()
-                        else:
-                            self._open_large_file()
+                if cached_file is not None:
+                    self._file = cached_file
+                    self._open_files.append(self._file)
+                    self._track_cached_file_reads()
+                    self._download_complete.set()
                 else:
                     # Cache miss or version check needed - fetch metadata and proceed with download
                     self._object_metadata = self._storage_client.info(self._remote_path)
@@ -612,18 +624,10 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
             else:
                 source_version = None
 
-            if self._cache_manager.contains(
+            cached = True
+            if not self._cache_manager.contains(
                 key=self._remote_path, check_source_version=self._check_source_version, source_version=source_version
             ):
-                # Read from cache
-                file_object = self._cache_manager.open(
-                    self._remote_path,
-                    self._mode,
-                    source_version,
-                    self._check_source_version,
-                    encoding=self._text_encoding(),
-                )
-            else:
                 # Download file and put it into the cache
                 file_lock = self._cache_manager.acquire_lock(self._remote_path)
                 with file_lock:
@@ -632,6 +636,7 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                         check_source_version=self._check_source_version,
                         source_version=source_version,
                     ):
+                        cached = False
                         # The process writes the file to a temporary file and move it to the cache directory.
                         temp_file_path = self._generate_temp_file_path()
                         try:
@@ -640,22 +645,29 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                         finally:
                             self._cleanup_temp_file(temp_file_path)
 
-                file_object = self._cache_manager.open(
-                    self._remote_path,
-                    self._mode,
-                    source_version,
-                    self._check_source_version,
-                    encoding=self._text_encoding(),
-                )
+            file_object = self._cache_manager.open(
+                self._remote_path,
+                self._mode,
+                source_version,
+                self._check_source_version,
+                encoding=self._text_encoding(),
+            )
             if file_object is None:
                 raise FileNotFoundError(f"Unexpected error, file not found at {self._remote_path}")
 
             self._file = file_object
             self._open_files.append(self._file)
+            if cached:
+                self._track_cached_file_reads()
         except Exception as error:
             self._download_error = error
         finally:
             self._download_complete.set()
+
+    def _track_cached_file_reads(self) -> None:
+        provider = self._storage_client._storage_provider
+        if self._mode == "rb" and isinstance(provider, BaseStorageProvider) and provider._cache_read_metrics_enabled():
+            self._cache_bytes_provider = provider
 
     def _generate_temp_file_path(self) -> str:
         """
@@ -723,12 +735,28 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                 f"Failed to open large file {self._remote_path} in text mode; "
                 f'use mode "rb" to open files larger than {self._memory_load_limit}.'
             )
-        self._file = RemoteFileReader(
+        reader = RemoteFileReader(
             self._remote_path,
             file_size,
             self._storage_client,
             check_source_version=self._check_source_version,
         )
+        provider = self._storage_client._storage_provider
+        if (
+            self._storage_client._cache_manager
+            and isinstance(provider, BaseStorageProvider)
+            and provider._cache_read_metrics_enabled()
+        ):
+            from .client.client import StorageClient
+            from .client.single import SingleStorageClient
+
+            client = self._storage_client
+            if isinstance(client, StorageClient):
+                client = client.delegate
+            if isinstance(client, SingleStorageClient):
+                reader._read_with_source = client._read_with_source
+                self._cache_bytes_provider = provider
+        self._file = reader
         self._open_files.append(self._file)
         self._download_complete.set()
 
@@ -755,7 +783,24 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
         """Read and return up to ``size`` bytes or characters."""
         if self.readable():
             self._wait_for_download()
-        return self._file.read(-1 if size is None else size)
+        return self._deliver_read(self._file.read, -1 if size is None else size)
+
+    def _deliver_read(self, read: Callable[..., Any], *args: Any, byte_count: Callable[[Any], int] = len) -> Any:
+        provider = self._cache_bytes_provider
+        if provider is None:
+            return read(*args)
+
+        stream = self._file
+        if isinstance(stream, RemoteFileReader):
+            # A single delivery can consume multiple ranges, including buffered data from earlier calls.
+            cache_before = stream._cache_bytes_read
+            result = read(*args)
+            cache_bytes = stream._cache_bytes_read - cache_before
+        else:
+            result = read(*args)
+            cache_bytes = byte_count(result)
+        provider._record_cache_read(cache_bytes)
+        return result
 
     def readable(self) -> bool:
         return self._mode in ("r", "rb")
@@ -785,13 +830,13 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
         """Read and return one line, limited to ``size`` when non-negative."""
         if self.readable():
             self._wait_for_download()
-        return self._file.readline(-1 if size is None else size)
+        return self._deliver_read(self._file.readline, -1 if size is None else size)
 
     def readlines(self, hint: int = -1) -> list[Any]:
         """Read and return all remaining lines."""
         if self.readable():
             self._wait_for_download()
-        return self._file.readlines()
+        return self._deliver_read(self._file.readlines, byte_count=lambda lines: sum(map(len, lines)))
 
     def __iter__(self) -> Iterator[Any]:
         return self
@@ -799,7 +844,7 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
     def __next__(self) -> Any:
         if self.readable():
             self._wait_for_download()
-        return next(self._file)
+        return self._deliver_read(next, self._file)
 
     def __enter__(self) -> ObjectFile:  # noqa: PYI034
         return self
@@ -879,8 +924,9 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
         """Read bytes into ``b`` and return the number of bytes read."""
         if self.readable():
             self._wait_for_download()
-        if hasattr(self._file, "readinto"):
-            return self._file.readinto(b)  # type: ignore
+        readinto = getattr(self._file, "readinto", None)
+        if readinto is not None:
+            return self._deliver_read(readinto, b, byte_count=int)
         raise io.UnsupportedOperation(f"readinto operation is not supported on file {self._remote_path}")
 
     def readall(self) -> Any:

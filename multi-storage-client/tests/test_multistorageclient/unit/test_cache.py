@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock, patch
 
@@ -52,6 +53,110 @@ def _cache_manager(tmpdir) -> CacheManager:
             eviction_policy=EvictionPolicyConfig(policy="LRU"),
         ),
     )
+
+
+@pytest.mark.parametrize("object_size", [512, 2 * 1024**2])
+def test_cache_range_attributes_concurrent_fill_to_cache(tmp_path, object_size):
+    cache = _cache_manager(tmp_path)
+    provider = RangeAwareStorageProvider(b"x" * object_size)
+    fetching = threading.Event()
+    second_reader_found_missing = threading.Event()
+    get_object = provider.get_object
+    identify_missing = cache._identify_missing_chunks
+
+    def wait_for_second_reader(*args, **kwargs):
+        fetching.set()
+        assert second_reader_found_missing.wait(timeout=5)
+        return get_object(*args, **kwargs)
+
+    def signal_missing_chunk(*args, **kwargs):
+        missing = identify_missing(*args, **kwargs)
+        if fetching.is_set():
+            assert missing == [0]
+            second_reader_found_missing.set()
+        return missing
+
+    def read():
+        return cache._read_range_with_source(
+            "data.bin", Range(0, 16), provider, None, None, SourceVersionCheckMode.DISABLE
+        )
+
+    with (
+        patch.object(provider, "get_object", side_effect=wait_for_second_reader),
+        patch.object(cache, "_identify_missing_chunks", side_effect=signal_missing_chunk),
+        ThreadPoolExecutor(max_workers=2) as executor,
+    ):
+        first = executor.submit(read)
+        assert fetching.wait(timeout=5)
+        second = executor.submit(read)
+        cold = first.result(timeout=10)
+        warm = second.result(timeout=10)
+        assert cold.data == warm.data == b"x" * 16
+        assert cold.cached_bytes() == 0
+        assert warm.cached_bytes() == 16
+
+    assert provider.call_count == 1
+
+
+@pytest.mark.parametrize("cached_at_start", [True, False])
+def test_range_read_uses_same_file_for_version_check_and_data(tmp_path, cached_at_start):
+    cache = _cache_manager(tmp_path)
+    key = "data.bin"
+    data = b"x" * (2 * 1024**2)
+    provider = RangeAwareStorageProvider(data)
+    identify_missing = cache._identify_missing_chunks
+    getxattr = _xattr.getxattr
+
+    def publish_after_lookup(*args, **kwargs):
+        missing = identify_missing(*args, **kwargs)
+        cache.set(key, data, source_version="v1")
+        return missing
+
+    def replace_after_version_check(path, name):
+        value = getxattr(path, name)
+        if name == "user.etag" and value == b"v1":
+            cache.set(key, b"y" * len(data), source_version="v2")
+        return value
+
+    if cached_at_start:
+        cache.set(key, data, source_version="v1")
+
+    with (
+        patch.object(cache, "_identify_missing_chunks", side_effect=publish_after_lookup),
+        patch.object(_xattr, "getxattr", side_effect=replace_after_version_check),
+    ):
+        result = cache._read_range_with_source(
+            key, Range(0, 16), provider, "v1", len(data), SourceVersionCheckMode.ENABLE
+        )
+
+    assert _xattr.getxattr(cache._get_cache_file_path(key), "user.etag") == b"v2"
+    assert result.data == data[:16]
+    assert result.cached_bytes() == 16
+    assert provider.call_count == 0
+
+
+@pytest.mark.parametrize("size", [32, 1024**2])
+def test_range_read_handles_eof_in_concurrently_published_whole_file(tmp_path, size):
+    cache = _cache_manager(tmp_path)
+    key = "data.bin"
+    data = b"x" * 512
+    provider = RangeAwareStorageProvider(data)
+    identify_missing = cache._identify_missing_chunks
+
+    def publish_after_lookup(*args, **kwargs):
+        missing = identify_missing(*args, **kwargs)
+        cache.set(key, data, source_version="v1")
+        return missing
+
+    with patch.object(cache, "_identify_missing_chunks", side_effect=publish_after_lookup):
+        result = cache._read_range_with_source(
+            key, Range(500, size), provider, "v1", len(data), SourceVersionCheckMode.ENABLE
+        )
+
+    assert result.data == data[500:]
+    assert result.cached_bytes() == 12
+    assert provider.call_count == 0
+    assert cache.contains(key, source_version="v1")
 
 
 @pytest.mark.parametrize("policy", ["FIFO", "LRU", "MRU", "RANDOM", "NO_EVICTION"])
@@ -611,9 +716,10 @@ def test_assemble_result_handles_short_final_chunk(tmpdir):
         end_chunk=3,
         configured_cache_line_size=1024 * 1024,
         byte_range=Range(offset=4 * 1024 * 1024 - 1024, size=1024),
+        downloaded=set(),
     )
 
-    assert result == b""
+    assert result.data == b""
     assert os.path.exists(chunk_path), "Valid short final chunk should not be treated as corruption"
 
 
@@ -638,6 +744,7 @@ def test_assemble_result_invalidates_corrupt_short_chunk(tmpdir):
             end_chunk=1,
             configured_cache_line_size=1024 * 1024,
             byte_range=Range(offset=1024 * 1024 + 700 * 1024, size=1024),
+            downloaded=set(),
         )
 
     assert not os.path.exists(chunk_path), "Corrupt undersized chunk should be invalidated"
