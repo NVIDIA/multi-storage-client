@@ -3357,11 +3357,11 @@ wheels = [
 
 [[package]]
 name = "pyroute2"
-version = "0.9.4"
+version = "0.9.8"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/b0/5e/fc64e211cce0078555c6db98aaf14348aed527565f3c4876913a290a5b2c/pyroute2-0.9.4.tar.gz", hash = "sha256:3cbccbe1af0c2b2aeae81b327e0e91aa94c81ab19f851e74b26bef70202f3070", size = 463980, upload-time = "2025-07-29T14:35:27.866Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ea/c4/b0371b2f08a8ce1275e3118486658c6dabd59292ddb5f6a8594ed1e18881/pyroute2-0.9.8.tar.gz", hash = "sha256:ceaf4a5920a9fa8052195a714013c5920ba7644c43c99c5be665891837c8ce2c", size = 496196, upload-time = "2026-12-12T23:53:59.632Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e2/89/c011b555ccde0e5846ad3bb5a091fd0fcac997156406a9ad107f81cf91c9/pyroute2-0.9.4-py3-none-any.whl", hash = "sha256:4e12437d18f6f42912cbd3f870edf06896183a78fd0c8126ba7a72a81f28d6cf", size = 467555, upload-time = "2025-07-29T14:35:23.88Z" },
+    { url = "https://files.pythonhosted.org/packages/76/e4/c05867a3f67562cc473fa777bd5d747096d72d8f68cd9223edbc0299925d/pyroute2-0.9.8-py3-none-any.whl", hash = "sha256:4da73bd27ac317f482571fb5a88efd7ce8d7b5a823b0c7d405147d8d3d347458", size = 492393, upload-time = "2026-12-12T23:53:55.663Z" },
 ]
 
 [[package]]
