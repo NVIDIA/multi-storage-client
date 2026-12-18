@@ -33,7 +33,7 @@ workflows:
         - 'actions/github-script@v9.0.0'
     '.github/workflows/release.yml': []
     '.github/workflows/slack.yml':
-        - 'slackapi/slack-github-action@v2.1.1'
+        - 'slackapi/slack-github-action@v4.1.0'
 dependencies:
     'actions/cache@v5.1.0':
         ref: 'v5.1.0'
@@ -84,8 +84,8 @@ dependencies:
         commit: 'sha1-c8249a3f7a40404c74628cf4686960563414c544'
         owner_id: 80991770
         repo_id: 588678074
-    'slackapi/slack-github-action@v2.1.1':
-        ref: 'v2.1.1'
-        commit: 'sha1-91efab103c0de0a537f72a35f6b8cda0ee76bf0a'
+    'slackapi/slack-github-action@v4.1.0':
+        ref: 'v4.1.0'
+        commit: 'sha1-0bc3581177d9a0f8d555e07689384b376528e8fa'
         owner_id: 6962987
         repo_id: 306439799
