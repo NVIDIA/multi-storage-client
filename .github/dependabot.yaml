@@ -12,26 +12,51 @@ updates:
       - /multi-storage-client-rust
     schedule:
       interval: weekly
+    groups:
+      all:
+        patterns:
+          - "*"
+    open-pull-requests-limit: 1
     versioning-strategy: lockfile-only
   - package-ecosystem: github-actions
     directories:
       - /
     schedule:
       interval: weekly
+    groups:
+      all:
+        patterns:
+          - "*"
+    open-pull-requests-limit: 1
   - package-ecosystem: nix
     directories:
       - /
     schedule:
       interval: weekly
+    groups:
+      all:
+        patterns:
+          - "*"
+    open-pull-requests-limit: 1
   - package-ecosystem: npm
     directories:
       - /multi-storage-explorer
     schedule:
       interval: weekly
+    groups:
+      all:
+        patterns:
+          - "*"
+    open-pull-requests-limit: 1
     versioning-strategy: lockfile-only
   - package-ecosystem: uv
     directories:
       - /
     schedule:
       interval: weekly
+    groups:
+      all:
+        patterns:
+          - "*"
+    open-pull-requests-limit: 1
     versioning-strategy: lockfile-only
