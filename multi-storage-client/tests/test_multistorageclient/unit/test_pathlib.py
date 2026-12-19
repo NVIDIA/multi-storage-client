@@ -319,6 +319,59 @@ def test_relative_to_remote_storage(file_storage_config):
     assert str(local_path.relative_to(msc_filesystem)) == "file.txt"
 
 
+@pytest.fixture
+def two_profiles(tmp_path, monkeypatch):
+    """Configure profiles ``a`` and ``b`` in separate directories and run from a third one."""
+    msc.shortcuts._STORAGE_CLIENT_CACHE.clear()
+    for name in ("a", "b", "cwd"):
+        (tmp_path / name).mkdir()
+    monkeypatch.chdir(tmp_path / "cwd")
+    config.setup_msc_config(
+        config_dict={
+            "profiles": {
+                profile: {"storage_provider": {"type": "file", "options": {"base_path": str(tmp_path / profile)}}}
+                for profile in ("a", "b")
+            }
+        }
+    )
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    ("source", "target"),
+    [
+        ("msc://a/file.bin", "msc://b/renamed.bin"),
+        ("msc://a/file.bin", "msc://b/file.bin"),
+        ("msc://a/file.bin", "{root}/renamed.bin"),
+        ("{root}/file.bin", "msc://b/renamed.bin"),
+    ],
+)
+@pytest.mark.parametrize("target_type", [str, msc.Path])
+def test_rename_rejects_different_profiles(two_profiles, source, target, target_type):
+    """A rejected rename leaves the source in place and writes nothing."""
+    path = msc.Path(source.format(root=two_profiles))
+    path.write_bytes(b"content")
+    files = sorted(p for p in two_profiles.rglob("*") if p.is_file())
+
+    with pytest.raises(ValueError, match="between different storage profiles"):
+        path.rename(target_type(target.format(root=two_profiles)))
+
+    assert path.read_bytes() == b"content"
+    assert sorted(p for p in two_profiles.rglob("*") if p.is_file()) == files
+
+
+@pytest.mark.parametrize("path", ["msc://a/file.bin", "{root}/file.bin"])
+def test_rename_to_itself(two_profiles, path):
+    """Renaming a path to itself keeps the file, and still requires it to exist."""
+    path = msc.Path(path.format(root=two_profiles))
+    with pytest.raises(FileNotFoundError):
+        path.rename(path)
+
+    path.write_bytes(b"content")
+    assert path.rename(str(path)) == path
+    assert path.read_bytes() == b"content"
+
+
 def test_hashable_path():
     path1 = msc.Path("/tmp/testfile")
     path2 = msc.Path("msc://__filesystem__/tmp/testfile")
