@@ -429,9 +429,7 @@ because decoding and newline translation can read encoded bytes ahead of
 the characters returned. POSIX passthrough, reads that bypass the cache, and
 reads through exported file descriptors or paths also produce no cache samples.
 
-To view backend request and transfer totals in the bundled Grafana dashboard,
-use the **Provider** selector to choose the storage providers and leave out
-``cache``. In custom PromQL queries, filter both counters with
+For backend request and transfer totals in PromQL, filter both counters with
 ``multistorageclient_provider!="cache"``.
 
 For cache-served totals, select ``multistorageclient_provider="cache"``
