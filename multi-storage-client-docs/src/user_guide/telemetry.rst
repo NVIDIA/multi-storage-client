@@ -404,51 +404,6 @@ Storage Provider
 
         * Operation End
 
-Local Read Cache
-----------------
-
-Local read-cache measurements use ``multistorageclient.provider=cache`` and
-``multistorageclient.operation=read`` with the existing metrics configuration
-and workload attributes.
-
-* ``multistorageclient.request.sum`` counts one request for each application
-  read that delivers cached bytes.
-* ``multistorageclient.data_size.sum`` counts the bytes that read delivers
-  from cache, with ``multistorageclient.status=success``.
-
-An 8 KiB read that delivers 6 KiB from cache records one cache request and
-6 KiB of cached data. The provider's counters still record the backend
-request and the full transfer, including any extra bytes fetched to fill a
-chunk. Backend-only reads, empty reads, and unconsumed prefetch produce no
-cache samples.
-
-Delivered bytes cover cache-enabled ``StorageClient.read()`` and binary
-``msc.open()`` reads, including iteration and ``readinto()``. Buffered bytes
-are counted as the application consumes them. Metrics omit text-mode reads
-because decoding and newline translation can read encoded bytes ahead of
-the characters returned. POSIX passthrough, reads that bypass the cache, and
-reads through exported file descriptors or paths also produce no cache samples.
-
-For backend request and transfer totals in PromQL, filter both counters with
-``multistorageclient_provider!="cache"``.
-
-For cache-served totals, select ``multistorageclient_provider="cache"``
-and ``multistorageclient_operation="read"``. These examples show request
-and byte volume over a one-hour window.
-
-.. code-block:: text
-
-   sum(
-     increase(multistorageclient_request_sum{multistorageclient_provider="cache",multistorageclient_operation="read"}[1h])
-   )
-
-   sum(
-     increase(multistorageclient_data_size_sum{multistorageclient_provider="cache",multistorageclient_operation="read"}[1h])
-   )
-
-These counters measure cache-served volume. Calculating a hit rate requires
-a separate total for application reads or delivered bytes.
-
 .. _usage-reporting:
 
 ***************
