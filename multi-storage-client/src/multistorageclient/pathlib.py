@@ -776,14 +776,29 @@ class MultiStoragePath:
     def rename(self, target) -> "MultiStoragePath":
         """
         Rename this path to the target path.
+
+        Both paths must use the same storage profile. Renaming a path to itself leaves it unchanged.
+
+        :param target: The path to rename to
+        :return: The target path
+        :raises FileNotFoundError: If this path does not exist
+        :raises ValueError: If the paths have different storage profiles
         """
         self._storage_client._ensure_writable()
         if not isinstance(target, MultiStoragePath):
             target = MultiStoragePath(target)
 
         target._storage_client._ensure_writable()
+        if self._profile != target._profile:
+            raise ValueError(
+                f"Cannot rename between different storage profiles: '{self._profile}' and '{target._profile}'"
+            )
+
         if self._storage_client.is_default_profile():
             Path(self._internal_path).rename(str(target._internal_path))
+        elif self == target:
+            # Copying onto itself and then deleting the source would delete the file.
+            self._storage_client.info(self._key)
         else:
             # Note: This operation is not atomic, and the target path must be a single file.
             self._storage_client.copy(self._key, str(target._internal_path))

@@ -219,6 +219,9 @@ within the same resolved storage profile. Paths from different profiles return
 ``False``, even when their internal paths match. Local paths and equivalent
 ``msc://__filesystem__/`` paths use the same profile.
 
+``path.rename(target)`` requires both paths to use the same storage profile and raises
+``ValueError`` otherwise. Renaming a path to itself leaves the file unchanged.
+
 Ordering comparisons (``<``, ``<=``, ``>``, and ``>=``) also accept ``pathlib.Path``
 and ``pathlib.PurePath`` objects. Equivalent local paths have the same ordering key.
 
