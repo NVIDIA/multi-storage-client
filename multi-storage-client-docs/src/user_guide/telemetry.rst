@@ -328,7 +328,8 @@ Storage Provider
         * Operation End
 
    ``multistorageclient.request.sum``
-      The sum of operation starts.
+      The count of provider operation starts. The ``cache`` provider label
+      counts application reads that deliver cached bytes.
 
       * Operations:
 
@@ -349,7 +350,8 @@ Storage Provider
 
       * Timestamp:
 
-        * Operation Start
+        * Operation Start for storage providers
+        * Read Completion for the local read cache
 
    ``multistorageclient.response.sum``
       The sum of operation ends.
@@ -377,7 +379,8 @@ Storage Provider
         * Operation End
 
    ``multistorageclient.data_size.sum``
-      The data (object/file) size for all operations.
+      The size of data transferred by provider operations. The ``cache``
+      provider label counts bytes delivered from the local cache.
 
       * Operations:
 

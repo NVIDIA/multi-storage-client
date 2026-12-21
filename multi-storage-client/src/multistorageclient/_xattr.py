@@ -46,11 +46,11 @@ from typing import Any
 import xattr
 
 
-def getxattr(path: str | os.PathLike, name: str) -> bytes:
+def getxattr(path: str | os.PathLike | int, name: str) -> bytes:
     """
     Read the extended attribute ``name`` from ``path``.
 
-    :param path: The file to read the extended attribute from.
+    :param path: The path or open file descriptor to read the extended attribute from.
     :param name: The extended attribute's name.
 
     :return: The extended attribute's value.
@@ -63,7 +63,7 @@ def getxattr(path: str | os.PathLike, name: str) -> bytes:
     value: Any = xattr.getxattr(path, name)
     if not isinstance(value, bytes):
         raise TypeError(
-            f"Reading extended attribute {name!r} from {os.fspath(path)!r} returned "
+            f"Reading extended attribute {name!r} from {path!r} returned "
             f"{type(value).__name__}, expected bytes. This means the installed xattr "
             f"{getattr(xattr, '__version__', '(unknown version)')} no longer matches the "
             f"contract multistorageclient._xattr relies on."

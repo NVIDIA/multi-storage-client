@@ -28,6 +28,7 @@ import pytest
 from multistorageclient import StorageClient, StorageClientConfig, telemetry
 from multistorageclient.cache import CacheManager
 from multistorageclient.caching.cache_config import CacheConfig
+from multistorageclient.caching.read_result import CacheReadResult
 from multistorageclient.client.single import SingleStorageClient
 from multistorageclient.constants import MEMORY_LOAD_LIMIT
 from multistorageclient.file import ObjectFile, PosixFile, RemoteFileReader
@@ -841,7 +842,7 @@ def test_remote_file_reader_copies_only_returned_lines(monkeypatch):
 
     with (
         RemoteFileReader("object.bin", len(block), storage_client) as file,
-        patch.object(file, "_read_range", return_value=block) as read_range,
+        patch.object(file, "_read_range", return_value=CacheReadResult(block)) as read_range,
     ):
         assert file.readline() == line
         assert next(file) == line
