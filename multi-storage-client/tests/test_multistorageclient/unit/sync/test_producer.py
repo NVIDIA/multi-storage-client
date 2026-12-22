@@ -24,7 +24,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import multistorageclient as msc
 from multistorageclient.client import SingleStorageClient, StorageClient
 from multistorageclient.client.composite import CompositeStorageClient
 from multistorageclient.config import StorageClientConfig
@@ -38,22 +37,6 @@ from multistorageclient.sync.progress_bar import ProgressBar
 from multistorageclient.sync.types import OperationType
 from multistorageclient.types import ObjectMetadata, PatternType, SymlinkHandling
 from multistorageclient.utils import NullStorageClient, PatternMatcher
-from test_multistorageclient.unit.utils import config
-
-
-def _setup_test_clients(posix_profile: str, remote_profile: str, temp_posix, temp_remote):
-    """Helper to set up test clients with profiles."""
-    config.setup_msc_config(
-        config_dict={
-            "profiles": {
-                posix_profile: temp_posix.profile_config_dict(),
-                remote_profile: temp_remote.profile_config_dict(),
-            }
-        }
-    )
-    posix_client, _ = msc.resolve_storage_client(f"msc://{posix_profile}")
-    remote_client, _ = msc.resolve_storage_client(f"msc://{remote_profile}")
-    return posix_client, remote_client
 
 
 class MockStorageClient:
