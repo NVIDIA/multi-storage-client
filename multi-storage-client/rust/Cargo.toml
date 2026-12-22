@@ -38,7 +38,6 @@ thiserror = "2.0.21"
 tempfile = "3.27"
 same-file = "1"
 chrono = "0.4.45"
-regex = "1.13.1"
 http = "1.5"
 async-trait = "0.1.92"
 # AWS SDK - disable default-https-client (uses aws-lc-rs) and use rustls-ring instead for cross-compilation.
