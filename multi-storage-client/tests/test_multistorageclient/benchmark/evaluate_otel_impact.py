@@ -264,17 +264,6 @@ def run_benchmark_scenario(
     return results
 
 
-def calculate_overhead(baseline: dict, test: dict) -> dict[str, float]:
-    """Calculate percentage overhead compared to baseline."""
-    overhead = {}
-    for key, value in baseline.items():
-        if "latency" in key or "time" in key:
-            overhead[key] = ((test[key] / value) - 1.0) * 100
-        elif "throughput" in key:
-            overhead[key] = ((value / test[key]) - 1.0) * 100
-    return overhead
-
-
 def print_comparison_table(scenarios: dict[str, dict[str, float]], baseline_name: str):
     """Print a comparison table of all scenarios."""
     print(f"\n{'=' * 100}")
