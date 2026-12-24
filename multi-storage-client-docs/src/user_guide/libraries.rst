@@ -91,6 +91,12 @@ This module provides ``load``, ``memmap``, and ``save`` methods for loading and 
        numpy.array([1, 2, 3, 4, 5], dtype=numpy.int32)
    )
 
+For a ``str`` or ``msc.Path``, ``memmap`` uses mode ``"r"`` by default. On a remote object, ``"r"`` and copy-on-write
+``"c"`` map a local copy, which is downloaded in full. Without a cache, or if the object does not fit in it, each call
+leaves a full copy in the temporary directory. The modes that write to the file, ``"r+"`` and ``"w+"``, need a POSIX
+file storage profile. A ``pathlib.Path`` or file object is passed to ``numpy.memmap`` unchanged, including its default
+mode ``"r+"``.
+
 *******
 PyTorch
 *******

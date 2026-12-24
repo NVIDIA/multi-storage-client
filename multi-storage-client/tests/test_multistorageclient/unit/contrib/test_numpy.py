@@ -66,6 +66,100 @@ def test_numpy_memmap(file_storage_config_with_cache, sample_data):
             result = msc.numpy.memmap(fp, dtype=np.int32, shape=(5,))
 
 
+@pytest.mark.parametrize("caching_enabled", [True, False])
+@pytest.mark.parametrize(
+    "temp_data_store_type",
+    [tempdatastore.TemporaryPOSIXDirectory, tempdatastore.TemporaryAWSS3Bucket],
+)
+def test_numpy_memmap_modes(temp_data_store_type, caching_enabled, sample_data):
+    import numpy as np
+
+    is_posix = temp_data_store_type is tempdatastore.TemporaryPOSIXDirectory
+    sample_data = -sample_data  # bytes that are not valid UTF-8
+
+    with temp_data_store_type() as temp_data_store, tempfile.TemporaryDirectory() as cache_dir:
+        profile = temp_data_store.profile_config_dict()
+        profile["caching_enabled"] = caching_enabled
+        config.setup_msc_config(
+            {"profiles": {"test": profile}, "cache": {"location": cache_dir, "cache_line_size": "1M"}}
+        )
+        url = f"{MSC_PROTOCOL}test/{uuid.uuid4().hex}.bin"
+        msc.write(url, sample_data.tobytes())
+
+        for file in (url, msc.Path(url)):
+            for mode in (None, "r", "readonly", "c", "copyonwrite"):
+                kwargs = {} if mode is None else {"mode": mode}
+                result = msc.numpy.memmap(file, dtype=np.int32, shape=(5,), **kwargs)
+                assert np.array_equal(result, sample_data)
+
+        # copy-on-write changes stay in memory
+        result = msc.numpy.memmap(url, dtype=np.int32, mode="c", shape=(5,))
+        result[:] = 0
+        result.flush()
+        assert msc.open(url).read() == sample_data.tobytes()
+
+        with pytest.raises(ValueError, match="mode must be one of"):
+            msc.numpy.memmap(url, dtype=np.int32, mode="rb", shape=(5,))
+
+        new_url = f"{MSC_PROTOCOL}test/{uuid.uuid4().hex}/new.bin"
+        if is_posix:
+            for mode in ("r+", "readwrite"):
+                result = msc.numpy.memmap(url, dtype=np.int32, mode=mode, shape=(5,))
+                result[:] = result + 1
+                result.flush()
+            assert msc.open(url).read() == (sample_data + 2).tobytes()
+
+            for mode in ("w+", "write"):
+                result = msc.numpy.memmap(new_url, dtype=np.int32, mode=mode, shape=(5,))
+                result[:] = sample_data
+                result.flush()
+                assert msc.open(new_url).read() == sample_data.tobytes()
+        else:
+            for mode in ("r+", "readwrite", "w+", "write"):
+                for target in (url, new_url):
+                    with pytest.raises(ValueError, match="POSIX file storage"):
+                        msc.numpy.memmap(target, dtype=np.int32, mode=mode, shape=(5,))
+            assert msc.open(url).read() == sample_data.tobytes()
+            assert not msc.is_file(new_url)
+
+
+@pytest.mark.parametrize(
+    "cache_options",
+    [
+        {"cache_line_size": "1M", "prefetch_file": False},
+        {"cache_line_size": "1M", "size": "1M"},
+        {"cache_line_size": "1M", "size": "1M", "prefetch_file": False},
+    ],
+    ids=["no-prefetch", "larger-than-cache", "larger-than-cache-no-prefetch"],
+)
+def test_numpy_memmap_object_read_on_demand(cache_options, tmp_path, monkeypatch):
+    import numpy as np
+
+    data = -np.arange(1, 300_001, dtype=np.int32)  # larger than a 1M cache
+
+    with tempdatastore.TemporaryAWSS3Bucket() as temp_data_store:
+        config.setup_msc_config(
+            {
+                "profiles": {"test": temp_data_store.profile_config_dict()},
+                "cache": {"location": str(tmp_path / "cache"), **cache_options},
+            }
+        )
+        name = f"{uuid.uuid4().hex}.bin"
+        url = f"{MSC_PROTOCOL}test/{name}"
+        msc.write(url, data.tobytes())
+        # A file in the current directory with the name of the object must not be mapped instead of it.
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / name).write_bytes(np.zeros_like(data).tobytes())
+
+        for file in (url, msc.Path(url)):
+            result = msc.numpy.memmap(file, dtype=np.int32)
+            assert np.array_equal(result, data)
+            assert result.filename != str(tmp_path / name)
+            # An object that fits is mapped from the cache.
+            if "size" not in cache_options:
+                assert result.filename.startswith(str(tmp_path / "cache"))
+
+
 def test_numpy_load(file_storage_config_with_cache, sample_data):
     import numpy as np
 
