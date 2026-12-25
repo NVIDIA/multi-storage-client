@@ -1014,8 +1014,18 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                 # Create a temporary file and write the content to it
                 mode = "w" if self._mode == "r" else "wb"
                 temp_file = tempfile.NamedTemporaryFile(mode=mode, prefix=".msc_", delete=False)  # noqa: SIM115
-                self._file.seek(0)
-                temp_file.write(self._file.read())
+                if isinstance(self._file, RemoteFileReader):
+                    # The object was not downloaded when it was opened, so download it to the file.
+                    try:
+                        self._storage_client.download_file(self._remote_path, temp_file.name, self._object_metadata)
+                    except Exception:
+                        temp_file.close()
+                        self._cleanup_temp_file(temp_file.name)
+                        raise
+                else:
+                    self._file.seek(0)
+                    temp_file.write(self._file.read())
+                    temp_file.flush()
                 self._open_files.append(temp_file)
                 return temp_file.name
         else:

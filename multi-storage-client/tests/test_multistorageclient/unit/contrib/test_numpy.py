@@ -72,6 +72,7 @@ def test_numpy_memmap(file_storage_config_with_cache, sample_data):
     [tempdatastore.TemporaryPOSIXDirectory, tempdatastore.TemporaryAWSS3Bucket],
 )
 def test_numpy_memmap_modes(temp_data_store_type, caching_enabled, sample_data):
+    """Every mode maps the file, or is refused where changes could not reach the object."""
     import numpy as np
 
     is_posix = temp_data_store_type is tempdatastore.TemporaryPOSIXDirectory
@@ -133,6 +134,7 @@ def test_numpy_memmap_modes(temp_data_store_type, caching_enabled, sample_data):
     ids=["no-prefetch", "larger-than-cache", "larger-than-cache-no-prefetch"],
 )
 def test_numpy_memmap_object_read_on_demand(cache_options, tmp_path, monkeypatch):
+    """An object that would be read on demand is downloaded before it is mapped."""
     import numpy as np
 
     data = -np.arange(1, 300_001, dtype=np.int32)  # larger than a 1M cache

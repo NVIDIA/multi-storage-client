@@ -959,3 +959,34 @@ def test_object_file_metadata_reuse_keeps_routed_downloads(tmp_path, route):
         assert routing.get_object_metadata.call_count == 2
     elif route == "replica":
         routing.download_from_replica_or_primary.assert_called_once()
+
+
+@pytest.mark.parametrize("memory_load_limit", [MEMORY_LOAD_LIMIT, 1])
+def test_resolve_filesystem_path_without_cache(memory_load_limit, tmp_path):
+    """The path holds the whole object while the file is open, and an object over the limit is not read in one piece."""
+    body = b"0123456789"
+    with (
+        tempdatastore.TemporaryAWSS3Bucket() as temp_data_store,
+        patch.object(RemoteFileReader, "read", side_effect=AssertionError("read into memory")),
+    ):
+        profile = {**temp_data_store.profile_config_dict(), "caching_enabled": False}
+        client = StorageClient(StorageClientConfig.from_dict({"profiles": {"test": profile}}, profile="test"))
+        client.write("file.bin", body)
+        with client.open("file.bin", "rb", memory_load_limit=memory_load_limit) as file:
+            is_large = isinstance(file._file, RemoteFileReader)
+            assert is_large == (memory_load_limit < len(body))
+            if is_large:
+                with (
+                    patch.object(file._storage_client, "download_file", side_effect=OSError) as download,
+                    patch("multistorageclient.file.tempfile.tempdir", str(tmp_path)),
+                    pytest.raises(OSError),
+                ):
+                    file.resolve_filesystem_path()
+                download.assert_called_once()
+                assert not list(tmp_path.iterdir())
+            path = file.resolve_filesystem_path()
+            try:
+                with open(path, "rb") as local:
+                    assert local.read() == body
+            finally:
+                os.unlink(path)
