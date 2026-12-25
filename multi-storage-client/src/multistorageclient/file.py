@@ -723,7 +723,9 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                 # Storage providers always decode StringIO destinations as UTF-8.
                 buffer = BytesIO()
                 self._storage_client.download_file(self._remote_path, buffer, self._object_metadata)
-                self._file.write(buffer.getvalue().decode(encoding))
+                buffer.seek(0)
+                # newline="" leaves line endings as they are.
+                self._file.write(io.TextIOWrapper(buffer, encoding=encoding, newline="").read())
             self._file.seek(0)
         except Exception as error:
             self._download_error = error
@@ -973,7 +975,12 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
             encoding = self._text_encoding()
             if encoding is not None:
                 # Storage providers always encode StringIO sources as UTF-8.
-                file = BytesIO(cast(StringIO, file).getvalue().encode(encoding))
+                text = cast(StringIO, file).getvalue()
+                file = BytesIO()
+                # newline="" leaves line endings as they are.
+                writer = io.TextIOWrapper(file, encoding=encoding, newline="")
+                writer.write(text)
+                writer.detach()
             file.seek(0)
             self._storage_client.upload_file(self._remote_path, file, attributes=self._attributes)
         elif self._mode in ("a", "ab"):

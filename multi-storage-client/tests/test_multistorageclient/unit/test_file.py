@@ -930,6 +930,17 @@ def test_object_file_text_write_honors_encoding(tmp_path, encoding):
     assert client.read("object.txt") == text.encode(encoding)
 
 
+def test_object_file_without_cache_accepts_locale_encoding(tmp_path):
+    client = _object_file_client(tmp_path)
+
+    with ObjectFile(client, "object.txt", mode="w", encoding="locale") as file:
+        file.write("one\r\ntwo\n")
+
+    assert client.read("object.txt") == b"one\r\ntwo\n"
+    with ObjectFile(client, "object.txt", mode="r", encoding="locale") as file:
+        assert file.read() == "one\r\ntwo\n"
+
+
 @pytest.mark.parametrize("cache_enabled", [False, True])
 def test_object_file_download_reuses_open_metadata(tmp_path, cache_enabled):
     content = b"cached file content\n"
