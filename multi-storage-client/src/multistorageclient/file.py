@@ -716,7 +716,14 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                 return self._open_large_file()
 
             self._create_fileobj()
-            self._storage_client.download_file(self._remote_path, self._file, self._object_metadata)
+            encoding = self._text_encoding()
+            if encoding is None:
+                self._storage_client.download_file(self._remote_path, self._file, self._object_metadata)
+            else:
+                # Storage providers always decode StringIO destinations as UTF-8.
+                buffer = BytesIO()
+                self._storage_client.download_file(self._remote_path, buffer, self._object_metadata)
+                self._file.write(buffer.getvalue().decode(encoding))
             self._file.seek(0)
         except Exception as error:
             self._download_error = error
@@ -962,8 +969,13 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
         if self._streaming:
             self._file.close()
         elif self._mode in ("w", "wb"):
-            self._file.seek(0)
-            self._storage_client.upload_file(self._remote_path, self._file, attributes=self._attributes)
+            file = self._file
+            encoding = self._text_encoding()
+            if encoding is not None:
+                # Storage providers always encode StringIO sources as UTF-8.
+                file = BytesIO(cast(StringIO, file).getvalue().encode(encoding))
+            file.seek(0)
+            self._storage_client.upload_file(self._remote_path, file, attributes=self._attributes)
         elif self._mode in ("a", "ab"):
             # The append mode downloads the file first (if applicable), then upload it again with the appended content.
             temp_file_path = self._generate_temp_file_path()
