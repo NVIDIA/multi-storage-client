@@ -339,6 +339,34 @@ def test_async_replica_upload_with_different_content_types(
                 )
 
 
+def test_async_replica_upload_after_resolve_filesystem_path() -> None:
+    """An upload that starts after the local path was returned still finds the downloaded file."""
+    with (
+        tempdatastore.TemporaryAWSS3Bucket() as origin_store,
+        tempdatastore.TemporaryPOSIXDirectory() as replica_store,
+    ):
+        config = create_basic_replica_config(origin_store, replica_store)
+        origin_client, origin_with_replica_client = create_test_clients(config)
+        test_file_path = f"test-data-{uuid.uuid4()}/testfile.bin"
+        test_content = b"larger than the memory limit"
+        write_and_verify_origin_file(origin_client, test_file_path, test_content)
+
+        uploads = []
+        with (
+            patch(
+                "multistorageclient.replica_manager._REPLICA_THREAD_POOL.submit", lambda *upload: uploads.append(upload)
+            ),
+            origin_with_replica_client.open(test_file_path, "rb", memory_load_limit=1) as file,
+        ):
+            local_path = file.resolve_filesystem_path()
+        try:
+            for upload, *args in uploads:
+                upload(*args)
+            verify_replicas_have_file(origin_with_replica_client, test_file_path, test_content)
+        finally:
+            os.unlink(local_path)
+
+
 def test_async_replica_upload_thread_pool_configuration() -> None:
     """Test that the thread pool is configured correctly with environment variable."""
 
