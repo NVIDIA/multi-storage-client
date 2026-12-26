@@ -250,6 +250,52 @@ def test_file_open_atomic(temp_data_store_type: type[tempdatastore.TemporaryData
             assert file.read() == b"\x00" * 2048
 
 
+@pytest.mark.parametrize("discard", [False, True])
+def test_posix_atomic_writers_are_independent(tmp_path, discard):
+    client, _, _ = _posix_client_with_file_descriptor_metrics(tmp_path)
+    target = tmp_path / "file.txt"
+    target.write_bytes(b"original")
+
+    with client.open(target.name, "wb") as first:
+        first.write(b"first")
+        first.flush()
+        with client.open(target.name, "w") as second:
+            second.write("second writer")
+            second.flush()
+            assert target.read_bytes() == b"original"
+            if discard:
+                second.discard()
+
+        first.write(b" writer")
+        first.flush()
+        assert target.read_bytes() == (b"original" if discard else b"second writer")
+
+    assert target.read_bytes() == b"first writer"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_posix_atomic_rename_failure_cleans_up_staging_file(tmp_path):
+    client, _, _ = _posix_client_with_file_descriptor_metrics(tmp_path)
+    target = tmp_path / "file.txt"
+    target.write_bytes(b"original")
+
+    attributes = {"version": "new"}
+    writer = client.open(target.name, "wb", attributes=attributes)
+    staging_path = writer.resolve_filesystem_path()
+    writer.write(b"replacement")
+    with (
+        patch("multistorageclient.file.xattr.setxattr") as setxattr,
+        patch("multistorageclient.file.os.rename", side_effect=OSError("rename failed")),
+        pytest.raises(OSError, match="rename failed"),
+    ):
+        writer.close()
+
+    assert staging_path != str(target)
+    setxattr.assert_called_once_with(staging_path, "user.json", json.dumps(attributes).encode())
+    assert target.read_bytes() == b"original"
+    assert list(tmp_path.iterdir()) == [target]
+
+
 @pytest.mark.parametrize(
     argnames=["temp_data_store_type"],
     argvalues=[[tempdatastore.TemporaryPOSIXDirectory]],
