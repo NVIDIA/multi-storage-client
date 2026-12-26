@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
 import io
 import json
 import os
@@ -826,16 +827,22 @@ class HuggingFaceStorageProvider(BaseStorageProvider):
                     safe_makedirs(parent_dir)
 
                 target_dir = parent_dir if parent_dir else "."
-                downloaded_path = self._hf_client.hf_hub_download(
-                    repo_id=self._repository_id,
-                    filename=remote_path,
-                    repo_type=self._repo_type,
-                    revision=self._repo_revision,
-                    local_dir=target_dir,
-                )
-
-                if os.path.abspath(downloaded_path) != os.path.abspath(f):
-                    os.rename(downloaded_path, f)
+                in_place = os.path.abspath(os.path.join(target_dir, remote_path)) == os.path.abspath(f)
+                # The file is first written under its repository path, which must not replace another file beside f.
+                with (
+                    contextlib.nullcontext(target_dir)
+                    if in_place
+                    else tempfile.TemporaryDirectory(prefix=".", dir=target_dir)
+                ) as local_dir:
+                    downloaded_path = self._hf_client.hf_hub_download(
+                        repo_id=self._repository_id,
+                        filename=remote_path,
+                        repo_type=self._repo_type,
+                        revision=self._repo_revision,
+                        local_dir=local_dir,
+                    )
+                    if not in_place:
+                        os.replace(downloaded_path, f)
 
                 return os.path.getsize(f)
 

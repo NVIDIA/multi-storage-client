@@ -976,13 +976,7 @@ def test_resolve_filesystem_path_without_cache(memory_load_limit, tmp_path):
             file.seek(0)  # waits for the download thread, which sets _file
             is_large = isinstance(file._file, RemoteFileReader)
             assert is_large == (memory_load_limit < len(body))
-
-            def interrupted(*args):
-                if args:  # download_file: some providers write other files beside the destination
-                    with open(os.path.join(os.path.dirname(args[1]), "file.bin"), "wb"):
-                        pass
-                raise KeyboardInterrupt
-
+            interrupted = Mock(side_effect=KeyboardInterrupt)
             with (
                 patch.object(file._storage_client, "download_file", interrupted)
                 if is_large
