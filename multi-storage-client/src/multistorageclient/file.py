@@ -452,6 +452,9 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
         attributes: dict[str, Any] | None = None,
         prefetch_file: bool | None = None,
         streaming_writer: StreamingObjectWriter | None = None,
+        *,
+        errors: str | None = None,
+        newline: str | None = None,
     ):
         """
         Initialize the ObjectFile instance.
@@ -468,6 +471,8 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
             ``memory_load_limit``. If None, inherits from the cache configuration or defaults to True without a cache.
         :param streaming_writer: A writer that publishes the object on close. Only valid with mode 'wb', which then
             streams the object instead of buffering it until close.
+        :param errors: How to handle encoding and decoding errors in text mode.
+        :param newline: Controls line endings in text mode.
         """
         self._check_reference_open(storage_client, mode)
         if mode not in ("r", "w", "rb", "wb", "a", "ab"):
@@ -483,6 +488,9 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
         self._storage_client = storage_client
         self._remote_path = remote_path
         self._encoding = encoding
+        self._errors = errors
+        self._newline = newline
+        self._text_buffer: BytesIO | None = None
         self._cache_manager = storage_client._cache_manager
         self._memory_load_limit = memory_load_limit
         self._open_files = []
@@ -519,6 +527,8 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                         mode=self._mode,
                         check_source_version=SourceVersionCheckMode.DISABLE,
                         encoding=self._text_encoding(),
+                        errors=self._errors,
+                        newline=self._newline,
                     )
                 if cached_file is not None:
                     self._file = cached_file
@@ -582,6 +592,15 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
 
         if self._mode in ("rb", "wb", "ab"):
             self._file = BytesIO()
+        elif self._mode in ("r", "w") and (self._errors is not None or self._newline is not None):
+            # Providers encode and decode StringIO themselves. Transfer bytes and apply the requested options here.
+            self._text_buffer = BytesIO()
+            self._file = io.TextIOWrapper(
+                self._text_buffer,
+                encoding=self._encoding if self._encoding is not None else "utf-8",
+                errors=self._errors,
+                newline=self._newline,
+            )
         else:
             self._file = StringIO()
 
@@ -651,6 +670,8 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                 source_version,
                 self._check_source_version,
                 encoding=self._text_encoding(),
+                errors=self._errors,
+                newline=self._newline,
             )
             if file_object is None:
                 raise FileNotFoundError(f"Unexpected error, file not found at {self._remote_path}")
@@ -716,7 +737,9 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                 return self._open_large_file()
 
             self._create_fileobj()
-            self._storage_client.download_file(self._remote_path, self._file, self._object_metadata)
+            self._storage_client.download_file(
+                self._remote_path, self._text_buffer or self._file, self._object_metadata
+            )
             self._file.seek(0)
         except Exception as error:
             self._download_error = error
@@ -889,7 +912,7 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
         if self.readable():
             self._wait_for_download()
 
-        if isinstance(self._file, (StringIO, BytesIO)):
+        if self._text_buffer is not None or isinstance(self._file, (StringIO, BytesIO)):
             # In-memory file objects (StringIO/BytesIO) don't have real file descriptors.
             # Create a temporary file once and return its file descriptor when needed for operations that require one.
             if not hasattr(self, "_temp_fd_holder"):
@@ -963,7 +986,9 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
             self._file.close()
         elif self._mode in ("w", "wb"):
             self._file.seek(0)
-            self._storage_client.upload_file(self._remote_path, self._file, attributes=self._attributes)
+            self._storage_client.upload_file(
+                self._remote_path, self._text_buffer or self._file, attributes=self._attributes
+            )
         elif self._mode in ("a", "ab"):
             # The append mode downloads the file first (if applicable), then upload it again with the appended content.
             temp_file_path = self._generate_temp_file_path()
@@ -983,7 +1008,9 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                     pass
 
                 # Append the content to the downloaded file
-                with open(temp_file_path, self._mode, encoding=self._encoding) as fp:
+                with open(
+                    temp_file_path, self._mode, encoding=self._encoding, errors=self._errors, newline=self._newline
+                ) as fp:
                     self._file.seek(0)
                     fp.write(self._file.read())
 
@@ -1056,6 +1083,9 @@ class PosixFile(_ProcessLocalStream, IOBase, IO):
         encoding: str | None = None,
         atomic: bool = True,
         attributes: dict[str, Any] | None = None,
+        *,
+        errors: str | None = None,
+        newline: str | None = None,
     ):
         self._check_reference_open(storage_client, mode)
         self._storage_client = storage_client
@@ -1089,6 +1119,9 @@ class PosixFile(_ProcessLocalStream, IOBase, IO):
             self._file = open(self._temp_path, mode=mode, buffering=buffering, encoding=encoding)  # noqa: SIM115
         else:
             self._file = storage_provider._open_file(self._real_path, mode=mode, buffering=buffering, encoding=encoding)
+
+        if errors is not None or newline is not None:
+            cast(io.TextIOWrapper, self._file).reconfigure(errors=errors, newline=newline)
 
         self._file_descriptor_open_time = time.perf_counter()
         self._file_descriptor_close_callback: Callable[[float], None] | None = None
