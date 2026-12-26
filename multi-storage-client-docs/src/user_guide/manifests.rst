@@ -85,6 +85,10 @@ Registering and converting object metadata preserves its storage class and symli
 Manifest loading accepts both Python ``bytes`` and Rust buffers. The JSON index is decoded
 directly from the buffer, so manifests can be read with the Rust client enabled.
 
+If writing a manifest part or index fails, the provider keeps the previous committed view and all pending changes.
+To retry without restaging the changes, call ``client.commit_metadata()`` on the same client.
+If you use the provider directly, call ``commit_updates()`` on the same provider.
+
 Generating Manifests
 --------------------
 
