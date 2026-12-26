@@ -71,7 +71,7 @@ def test_numpy_memmap(file_storage_config_with_cache, sample_data):
     "temp_data_store_type",
     [tempdatastore.TemporaryPOSIXDirectory, tempdatastore.TemporaryAWSS3Bucket],
 )
-def test_numpy_memmap_modes(temp_data_store_type, caching_enabled, sample_data):
+def test_numpy_memmap_modes(temp_data_store_type, caching_enabled, sample_data, tmp_path, monkeypatch):
     """Every mode maps the file, or is refused where changes could not reach the object."""
     import numpy as np
 
@@ -98,6 +98,14 @@ def test_numpy_memmap_modes(temp_data_store_type, caching_enabled, sample_data):
         result[:] = 0
         result.flush()
         assert msc.open(url).read() == sample_data.tobytes()
+
+        # a mapping that numpy refuses leaves no copy behind, and keeps the object
+        with monkeypatch.context() as patch:
+            patch.setattr(tempfile, "tempdir", str(tmp_path))
+            with pytest.raises(ValueError, match="mmap length"):
+                msc.numpy.memmap(url, dtype=np.int32, shape=(6,))
+            assert not list(tmp_path.iterdir())
+        assert np.array_equal(msc.numpy.memmap(url, dtype=np.int32), sample_data)
 
         with pytest.raises(ValueError, match="mode must be one of"):
             msc.numpy.memmap(url, dtype=np.int32, mode="rb", shape=(5,))

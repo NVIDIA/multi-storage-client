@@ -30,9 +30,9 @@ _MEMMAP_MODES = {"readonly": "r", "copyonwrite": "c", "readwrite": "r+", "write"
 _MEMMAP_OPEN_MODES = {"r": "rb", "c": "rb", "r+": "r+b", "w+": "a+b"}
 
 
-def _local_path(client: AbstractStorageClient, path: str, mode: str) -> str:
+def _local_path(client: AbstractStorageClient, path: str, mode: str) -> tuple[str, bool]:
     """
-    Returns the name of a local file that holds the object, for numpy to map.
+    Returns the name of a local file that holds the object, for numpy to map, and whether it is a new temporary file.
 
     An object that is read on demand has no local file, and its ``resolve_filesystem_path()`` returns the object key,
     which numpy would look up in the current directory. So the object is downloaded in full: into the cache if it fits,
@@ -45,7 +45,7 @@ def _local_path(client: AbstractStorageClient, path: str, mode: str) -> str:
         with client.open(path, mode=mode, **options) as fp:
             local_path = fp.resolve_filesystem_path()
             if not (isinstance(fp, ObjectFile) and fp._cache_manager and isinstance(fp._file, RemoteFileReader)):
-                return local_path
+                return local_path, isinstance(fp, ObjectFile) and not fp._cache_manager
         if options.get("disable_read_cache"):
             raise OSError(f"Cannot map {path}: no local copy of the object is available.")
         options["disable_read_cache"] = True  # The object does not fit in the cache.
@@ -80,7 +80,13 @@ def memmap(*args: Any, **kwargs: Any) -> _np.memmap:
                 'object would not be uploaded. Use mode "r" or "c".'
             )
         kwargs["mode"] = mode
-        args = (_local_path(client, path, _MEMMAP_OPEN_MODES[mode]),) + args[1:]
+        local_path, is_temporary = _local_path(client, path, _MEMMAP_OPEN_MODES[mode])
+        try:
+            return _np.memmap(local_path, *args[1:], **kwargs)  # pyright: ignore [reportArgumentType, reportCallIssue]
+        except BaseException:
+            if is_temporary:
+                ObjectFile._cleanup_temp_file(local_path)
+            raise
 
     return _np.memmap(*args, **kwargs)  # pyright: ignore [reportArgumentType, reportCallIssue]
 
