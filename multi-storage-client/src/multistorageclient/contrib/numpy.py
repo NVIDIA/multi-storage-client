@@ -61,7 +61,7 @@ def memmap(*args: Any, **kwargs: Any) -> _np.memmap:
 
     :raises ValueError: For a ``str`` or :py:class:`multistorageclient.Path`, if ``mode`` is unknown, or writes to the
         file and the profile is not a POSIX file storage one.
-    :raises OSError: If the object cannot be downloaded to a local file.
+    :raises OSError: If there is no local copy of the object to map.
     """
 
     if not args:

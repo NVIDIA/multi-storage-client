@@ -976,18 +976,31 @@ def test_resolve_filesystem_path_without_cache(memory_load_limit, tmp_path):
             file.seek(0)  # waits for the download thread, which sets _file
             is_large = isinstance(file._file, RemoteFileReader)
             assert is_large == (memory_load_limit < len(body))
-            if is_large:
-                with (
-                    patch.object(file._storage_client, "download_file", side_effect=KeyboardInterrupt) as download,
-                    patch("multistorageclient.file.tempfile.tempdir", str(tmp_path)),
-                    pytest.raises(KeyboardInterrupt),
-                ):
-                    file.resolve_filesystem_path()
-                download.assert_called_once()
-                assert not list(tmp_path.iterdir())
+
+            def interrupted(*args):
+                if args:  # download_file: some providers write other files beside the destination
+                    with open(os.path.join(os.path.dirname(args[1]), "file.bin"), "wb"):
+                        pass
+                raise KeyboardInterrupt
+
+            with (
+                patch.object(file._storage_client, "download_file", interrupted)
+                if is_large
+                else patch.object(file, "_stream", Mock(read=interrupted)),
+                patch("multistorageclient.file.tempfile.tempdir", str(tmp_path)),
+                pytest.raises(KeyboardInterrupt),
+            ):
+                file.resolve_filesystem_path()
+            assert not list(tmp_path.iterdir())
             path = file.resolve_filesystem_path()
             try:
                 with open(path, "rb") as local:
                     assert local.read() == body
             finally:
                 os.unlink(path)
+        with (
+            patch("multistorageclient.file.tempfile.tempdir", str(tmp_path)),
+            pytest.raises(ValueError, match="closed file"),
+        ):
+            file.resolve_filesystem_path()
+        assert not list(tmp_path.iterdir())

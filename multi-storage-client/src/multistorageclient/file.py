@@ -15,6 +15,7 @@
 
 from __future__ import annotations  # Enables forward references in type hints
 
+import contextlib
 import io
 import json
 import logging
@@ -1014,18 +1015,25 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                 # Create a temporary file and write the content to it
                 mode = "w" if self._mode == "r" else "wb"
                 temp_file = tempfile.NamedTemporaryFile(mode=mode, prefix=".msc_", delete=False)  # noqa: SIM115
-                if isinstance(self._file, RemoteFileReader):
-                    # The object was not downloaded when it was opened, so download it to the file.
-                    try:
-                        self._storage_client.download_file(self._remote_path, temp_file.name, self._object_metadata)
-                    except BaseException:
+                try:
+                    self._file.seek(0)  # raises if this file is closed
+                    if isinstance(self._file, RemoteFileReader):
+                        # The object was not downloaded when it was opened, so download it now. Some providers write
+                        # other files beside the destination, so give the download a directory of its own.
+                        with tempfile.TemporaryDirectory(prefix=".msc_") as temp_dir:
+                            download_path = os.path.join(temp_dir, "object")
+                            self._storage_client.download_file(self._remote_path, download_path, self._object_metadata)
+                            os.chmod(download_path, 0o600)  # like the temporary file it replaces
+                            os.replace(download_path, temp_file.name)
+                    else:
+                        temp_file.write(self._file.read())
+                        temp_file.flush()
+                except BaseException:
+                    # After a failed write, close() tries to write the rest again and can fail too.
+                    with contextlib.suppress(OSError):
                         temp_file.close()
-                        self._cleanup_temp_file(temp_file.name)
-                        raise
-                else:
-                    self._file.seek(0)
-                    temp_file.write(self._file.read())
-                    temp_file.flush()
+                    self._cleanup_temp_file(temp_file.name)
+                    raise
                 self._open_files.append(temp_file)
                 return temp_file.name
         else:
