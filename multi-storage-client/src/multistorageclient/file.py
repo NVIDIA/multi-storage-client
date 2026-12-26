@@ -1018,7 +1018,7 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                     # The object was not downloaded when it was opened, so download it to the file.
                     try:
                         self._storage_client.download_file(self._remote_path, temp_file.name, self._object_metadata)
-                    except Exception:
+                    except BaseException:
                         temp_file.close()
                         self._cleanup_temp_file(temp_file.name)
                         raise

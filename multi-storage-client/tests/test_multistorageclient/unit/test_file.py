@@ -973,13 +973,14 @@ def test_resolve_filesystem_path_without_cache(memory_load_limit, tmp_path):
         client = StorageClient(StorageClientConfig.from_dict({"profiles": {"test": profile}}, profile="test"))
         client.write("file.bin", body)
         with client.open("file.bin", "rb", memory_load_limit=memory_load_limit) as file:
+            file.seek(0)  # waits for the download thread, which sets _file
             is_large = isinstance(file._file, RemoteFileReader)
             assert is_large == (memory_load_limit < len(body))
             if is_large:
                 with (
-                    patch.object(file._storage_client, "download_file", side_effect=OSError) as download,
+                    patch.object(file._storage_client, "download_file", side_effect=KeyboardInterrupt) as download,
                     patch("multistorageclient.file.tempfile.tempdir", str(tmp_path)),
-                    pytest.raises(OSError),
+                    pytest.raises(KeyboardInterrupt),
                 ):
                     file.resolve_filesystem_path()
                 download.assert_called_once()
