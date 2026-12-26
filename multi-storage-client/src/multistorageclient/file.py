@@ -1018,9 +1018,9 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                 try:
                     self._file.seek(0)  # raises if this file is closed
                     if isinstance(self._file, RemoteFileReader):
-                        # The object was not downloaded when it was opened, so download it to the file. A replica
-                        # upload may still read the file under this name after the download returns.
-                        self._storage_client.download_file(self._remote_path, temp_file.name, self._object_metadata)
+                        # The object was not downloaded when it was opened, so download it to the file, by its current
+                        # size. A replica upload may still read the file under this name after the download returns.
+                        self._storage_client.download_file(self._remote_path, temp_file.name)
                     else:
                         temp_file.write(self._file.read())
                         temp_file.flush()
