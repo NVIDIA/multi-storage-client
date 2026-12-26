@@ -742,6 +742,60 @@ def test_progress_total_excludes_pattern_excluded_files_present_on_both_sides():
     assert progress.pbar.n == 1
 
 
+@pytest.mark.parametrize(
+    "patterns",
+    [
+        [(PatternType.EXCLUDE, "*.bin")],
+        [(PatternType.INCLUDE, "*.txt")],
+    ],
+)
+def test_delete_unmatched_files_keeps_pattern_excluded_target_files(patterns):
+    """Target-only files that the patterns exclude are not deleted, before or after the last source file."""
+    source_client = MockStorageClient()
+    target_client = MockStorageClient()
+    timestamp = datetime(2025, 1, 1, 0, 0, 0, tzinfo=UTC)
+
+    source_files = [ObjectMetadata(key="b.txt", content_length=100, last_modified=timestamp)]
+    target_files = [
+        ObjectMetadata(key=key, content_length=100, last_modified=timestamp)
+        for key in ["a.bin", "a.txt", "c.bin", "c.txt"]
+    ]
+    source_client.list = lambda **kwargs: iter(source_files)
+    target_client.list = lambda **kwargs: iter(target_files)
+
+    progress = ProgressBar(desc="Syncing", show_progress=True)
+    file_queue: queue.Queue = queue.Queue()
+    producer_thread = ProducerThread(
+        source_client=cast(StorageClient, source_client),
+        source_path="",
+        target_client=cast(StorageClient, target_client),
+        target_path="",
+        progress=progress,
+        file_queue=file_queue,
+        num_workers=1,
+        shutdown_event=threading.Event(),
+        delete_unmatched_files=True,
+        pattern_matcher=PatternMatcher(patterns),
+    )
+
+    producer_thread.start()
+    producer_thread.join()
+
+    assert producer_thread.error is None
+    operations = []
+    while True:
+        batch = file_queue.get_nowait()
+        if batch.operation == OperationType.STOP:
+            break
+        operations.extend((batch.operation, file_metadata.key) for file_metadata, _ in batch.items)
+    assert operations == [
+        (OperationType.DELETE, "a.txt"),
+        (OperationType.ADD, "b.txt"),
+        (OperationType.DELETE, "c.txt"),
+    ]
+    assert producer_thread.total_work_units == 3
+
+
 def test_batch_flushing_on_operation_type_change():
     """Test that batches are flushed when operation type changes."""
     source_client = MockStorageClient()

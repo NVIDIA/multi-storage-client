@@ -354,7 +354,9 @@ class ProducerThread(threading.Thread):
                             self.total_work_units += 1
                         source_file = next(source_iter, None)
                     elif source_key > target_key:
-                        if self.delete_unmatched_files:
+                        if self.delete_unmatched_files and (
+                            not self.pattern_matcher or self.pattern_matcher.should_include_file(target_key)
+                        ):
                             self._enqueue_operation(OperationType.DELETE, target_file)
                             self.total_work_units += 1
                         target_file = next(target_iter, None)  # Skip unmatched target file
@@ -392,7 +394,9 @@ class ProducerThread(threading.Thread):
                         target_file = next(target_iter, None)
                         continue
 
-                    if self.delete_unmatched_files:
+                    if self.delete_unmatched_files and (
+                        not self.pattern_matcher or self.pattern_matcher.should_include_file(target_key)
+                    ):
                         self._enqueue_operation(OperationType.DELETE, target_file)
                         self.total_work_units += 1
                     target_file = next(target_iter, None)
