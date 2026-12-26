@@ -1131,6 +1131,9 @@ class SingleStorageClient(AbstractStorageClient):
         attributes: dict[str, Any] | None = None,
         prefetch_file: bool | None = None,
         writer_options: StreamingWriterOptions | None = None,
+        *,
+        errors: str | None = None,
+        newline: str | None = None,
     ) -> PosixFile | ObjectFile:
         """
         Open a file for reading or writing.
@@ -1153,12 +1156,18 @@ class SingleStorageClient(AbstractStorageClient):
             If None, inherits from cache configuration.
         :param writer_options: Stream the object through a bounded multipart upload instead of buffering it in memory.
             Only valid with mode ``"wb"`` on a storage provider that supports streaming writes.
+        :param errors: How to handle encoding and decoding errors in text mode.
+        :param newline: Controls line endings when reading and writing text, as in Python's ``open``.
         :return: A file-like object (PosixFile or ObjectFile) for the specified path.
         :raises FileNotFoundError: If the file does not exist (read mode).
         :raises ValueError: If ``writer_options`` is set with a mode other than ``"wb"``.
         :raises NotImplementedError: If ``writer_options`` is set and the storage provider does not support streaming writes.
         """
         self._ensure_open_mode(mode)
+        if "b" in mode and (errors is not None or newline is not None):
+            raise ValueError("Binary mode does not accept errors or newline.")
+        if newline not in (None, "", "\n", "\r", "\r\n"):
+            raise ValueError(f"Invalid newline value {newline!r}.")
         if writer_options is not None and mode != "wb":
             raise ValueError(f'writer_options requires mode "wb", got {mode!r}.')
         self._ensure_current_process()
@@ -1166,7 +1175,15 @@ class SingleStorageClient(AbstractStorageClient):
             if writer_options is not None:
                 raise NotImplementedError("Streaming writes are not supported by POSIX file storage providers.")
             return PosixFile(
-                self, path=path, mode=mode, buffering=buffering, encoding=encoding, atomic=atomic, attributes=attributes
+                self,
+                path=path,
+                mode=mode,
+                buffering=buffering,
+                encoding=encoding,
+                errors=errors,
+                newline=newline,
+                atomic=atomic,
+                attributes=attributes,
             )
         else:
             if atomic is False:
@@ -1177,6 +1194,8 @@ class SingleStorageClient(AbstractStorageClient):
                 remote_path=path,
                 mode=mode,
                 encoding=encoding,
+                errors=errors,
+                newline=newline,
                 disable_read_cache=disable_read_cache,
                 memory_load_limit=memory_load_limit,
                 check_source_version=check_source_version,

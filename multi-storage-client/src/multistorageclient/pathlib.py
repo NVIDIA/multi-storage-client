@@ -657,11 +657,13 @@ class MultiStoragePath:
         :param mode: The file mode to open the file in.
         :param buffering: The buffering mode.
         :param encoding: The encoding to use for text files.
-        :param errors: How to handle encoding errors.
-        :param newline: Controls universal newlines mode.
+        :param errors: How to handle encoding and decoding errors in text mode.
+        :param newline: Controls line endings when reading and writing text, as in Python's ``open``.
         :param kwargs: Additional arguments passed to client.open (e.g., check_source_version, prefetch_file, etc.)
         """
-        return self._storage_client.open(self._key, mode=mode, buffering=buffering, encoding=encoding, **kwargs)
+        return self._storage_client.open(
+            self._key, mode=mode, buffering=buffering, encoding=encoding, errors=errors, newline=newline, **kwargs
+        )
 
     def read_bytes(self) -> bytes:
         """

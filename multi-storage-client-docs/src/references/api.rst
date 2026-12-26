@@ -9,6 +9,11 @@ Storage Client
 Main Facade
 ===========
 
+``StorageClient.open()`` accepts the keyword-only arguments ``errors`` and
+``newline`` in text mode. They control encoding and decoding errors and line
+ending translation, respectively. Passing either option with a non-``None``
+value in binary mode raises ``ValueError``.
+
 ``StorageClient.download_file(remote_path, local_path, metadata=None)`` accepts
 metadata returned by ``info`` for the same object. Metadata-provider and replica
 routes retain their own metadata handling. Custom client implementations and

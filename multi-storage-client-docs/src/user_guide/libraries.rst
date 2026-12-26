@@ -225,6 +225,18 @@ within the same resolved storage profile. Paths from different profiles return
 Ordering comparisons (``<``, ``<=``, ``>``, and ``>=``) also accept ``pathlib.Path``
 and ``pathlib.PurePath`` objects. Equivalent local paths have the same ordering key.
 
+In text mode, ``path.open()`` accepts ``errors`` and ``newline`` for local files and
+objects. For example, this reads UTF-8 text, replaces invalid bytes with the
+Unicode replacement character, and preserves the original line endings.
+
+.. code-block:: python
+
+   with path.open("r", encoding="utf-8", errors="replace", newline="") as stream:
+       lines = stream.readlines()
+
+When writing or appending, use ``newline="\r\n"`` to translate each ``\n`` to
+``\r\n``. Leave both options unset in binary mode.
+
 ``read_text()`` and ``write_text()`` honor their ``encoding`` and ``errors``
 arguments when decoding and encoding text, respectively.
 ``read_bytes()`` returns Python ``bytes`` even when the Rust client is enabled.
