@@ -713,7 +713,7 @@ class MultiStoragePath:
         if self._is_reference:
             key_pattern = posixpath.join(escape(self._key), pattern)
         else:
-            key_pattern = str(self._internal_path / pattern)
+            key_pattern = str(PurePosixPath(escape(self._key)) / pattern)
         return [self._with_key(key) for key in self._storage_client.glob(key_pattern)]
 
     def rglob(self, pattern):

@@ -421,6 +421,17 @@ def test_rename_to_itself(two_profiles, path):
     assert path.read_bytes() == b"content"
 
 
+@pytest.mark.parametrize("name", ["run[1]", "run?", "run*"])
+def test_glob_treats_directory_name_literally(two_profiles, name):
+    """Only the pattern is matched as a glob, not the directory it is applied to."""
+    directory = msc.Path(f"msc://a/{name}")
+    for path in (directory / "a.txt", directory / "sub/b.txt", msc.Path("msc://a/run1/unrelated.txt")):
+        path.write_bytes(b"content")
+
+    assert directory.glob("*.txt") == [directory / "a.txt"]
+    assert directory.rglob("*.txt") == [directory / "a.txt", directory / "sub/b.txt"]
+
+
 def test_hashable_path():
     path1 = msc.Path("/tmp/testfile")
     path2 = msc.Path("msc://__filesystem__/tmp/testfile")
