@@ -767,6 +767,26 @@ def test_manifest_metadata_allow_overwrites(temp_data_store_type: type[tempdatas
         storage_client_with_overwrite.commit_metadata()
         assert storage_client_with_overwrite.read(test_path5) == b"rewritten after delete"
 
+        # Scan a prefix after an uncommitted delete - should not register another object under the deleted path
+        storage_provider = storage_client_with_overwrite._storage_provider
+        metadata_provider = storage_client_with_overwrite._metadata_provider
+        assert storage_provider is not None and metadata_provider is not None
+        storage_provider.put_object("physical.txt", b"deleted")
+        metadata_provider.add_file("scan/deleted.txt", storage_provider.get_object_metadata("physical.txt"))
+        storage_client_with_overwrite.commit_metadata()
+        storage_provider.put_object("scan/deleted.txt", b"another object")
+        storage_provider.put_object("scan/new.txt", b"new")
+        storage_client_with_overwrite.delete("scan/deleted.txt")
+        storage_client_with_overwrite.commit_metadata(prefix="scan/")
+        assert [obj.key for obj in storage_client_with_overwrite.list(path="scan/")] == ["scan/new.txt"]
+        storage_provider.put_object("scan/new.txt", b"changed")
+        storage_client_with_overwrite.commit_metadata(prefix="scan/new.txt")
+        assert storage_client_with_overwrite.info("scan/new.txt").content_length == len(b"changed")
+        storage_client_no_overwrite.delete(test_path2)
+        storage_provider.put_object(test_path2, b"another object")
+        with pytest.raises(FileExistsError):
+            storage_client_no_overwrite.commit_metadata(prefix=test_path2)
+
 
 @pytest.mark.parametrize(
     argnames=["temp_data_store_type"],
