@@ -16,10 +16,13 @@
 import os
 import tempfile
 import uuid
+from pathlib import Path
+from unittest.mock import ANY, patch
 
 import pytest
 
 import multistorageclient as msc
+from multistorageclient import StorageClient
 from test_multistorageclient.unit.utils import config, tempdatastore
 
 
@@ -91,6 +94,16 @@ def verify_fsspec_implementation(profile: str):
     assert fs.exists(f"{profile}/pipe_file_rename.txt")
     fs.rm(f"{profile}/pipe_file_rename.txt")
 
+    # Delete a list of files
+    fs.pipe({f"{profile}/rm/{name}": b"x" for name in ["1.txt", "2.txt", "3.txt", "4.bin"]})
+    fs.rm([f"{profile}/rm/1.txt", f"msc://{profile}/rm/2.txt"])
+    assert fs.find(f"{profile}/rm") == [f"{profile}/rm/3.txt", f"{profile}/rm/4.bin"]
+
+    # Delete files matching a pattern
+    fs.rm(f"msc://{profile}/rm/*.txt")
+    assert fs.find(f"{profile}/rm") == [f"{profile}/rm/4.bin"]
+    fs.rm(f"{profile}/rm/4.bin")
+
     # Delete a directory
     fs.rm(f"{profile}/a/b/c", recursive=True)
     assert len(fs.glob(f"{profile}/a/b/c")) == 0
@@ -122,3 +135,75 @@ def test_fsspec_implementation(temp_data_store_type: type[tempdatastore.Temporar
         )
 
         verify_fsspec_implementation(profile=profile)
+
+
+@pytest.fixture
+def posix_fs():
+    with tempdatastore.TemporaryPOSIXDirectory() as temp_data_store:
+        config.setup_msc_config(config_dict={"profiles": {"data": temp_data_store.profile_config_dict()}})
+        yield msc.async_fs.MultiStorageAsyncFileSystem()
+
+
+@pytest.mark.parametrize(
+    argnames=["path", "recursive", "remaining"],
+    argvalues=[
+        # Paths can mix files and patterns, and can repeat.
+        [["data/a.txt", "msc://data/a.txt", "/data/d/*.txt"], False, ["data/b.txt", "data/d/e/2.txt"]],
+        # Patterns without a match are ignored if another path matches.
+        [["data/*.missing", "data/a.txt"], False, ["data/b.txt", "data/d/1.txt", "data/d/e/2.txt"]],
+        # Matches can be nested in other matches.
+        ["data/**", True, []],
+        [["data/d", "data/d/e", "data/d/1.txt"], True, ["data/a.txt", "data/b.txt"]],
+        [Path("data/a.txt"), False, ["data/b.txt", "data/d/1.txt", "data/d/e/2.txt"]],
+    ],
+)
+def test_fsspec_rm_expands_paths(posix_fs, path, recursive, remaining):
+    posix_fs.pipe({f"data/{name}": b"x" for name in ["a.txt", "b.txt", "d/1.txt", "d/e/2.txt"]})
+    posix_fs.rm(path, recursive=recursive)
+    assert posix_fs.find("data/") == remaining
+
+
+@pytest.mark.parametrize(
+    argnames=["path", "error"],
+    argvalues=[
+        ["data/*", ValueError],
+        ["data/*.missing", FileNotFoundError],
+        ["data/missing.txt", FileNotFoundError],
+        [[], FileNotFoundError],
+    ],
+)
+def test_fsspec_rm_errors_delete_nothing(posix_fs, path, error):
+    files = ["data/a.txt", "data/d/1.txt"]
+    posix_fs.pipe(dict.fromkeys(files, b"x"))
+    with pytest.raises(error):
+        posix_fs.rm(path)
+    assert posix_fs.find("data/") == files
+
+
+def test_fsspec_rm_prefers_literal_path_over_pattern(posix_fs):
+    posix_fs.pipe({"data/a1.txt": b"x", "data/a[1].txt": b"x"})
+    posix_fs.rm("data/a[1].txt")
+    assert posix_fs.find("data/") == ["data/a1.txt"]
+
+
+def test_fsspec_rm_deletes_directory_with_one_call(posix_fs):
+    posix_fs.pipe({"data/d/1.txt": b"x", "data/d/2.txt": b"x"})
+    with patch.object(StorageClient, "delete", autospec=True, side_effect=StorageClient.delete) as delete:
+        posix_fs.rm("data/d", recursive=True)
+    delete.assert_called_once_with(ANY, "d", recursive=True)
+    assert posix_fs.find("data/") == []
+
+
+@pytest.mark.parametrize(argnames="path", argvalues=["data/*", ["data/a.txt", "data/*"]])
+def test_fsspec_mv_rejects_patterns(posix_fs, path):
+    posix_fs.pipe("data/a.txt", b"x")
+    with pytest.raises(ValueError, match="glob patterns are not supported"):
+        posix_fs.mv(path, "data/new/", recursive=True)
+    assert posix_fs.find("data/") == ["data/a.txt"]
+
+
+def test_fsspec_mv_list(posix_fs):
+    posix_fs.pipe({"data/a.txt": b"a", "data/b.txt": b"b"})
+    posix_fs.mv(["data/a.txt", "data/b.txt"], ["data/c.txt", "data/d.txt"])
+    assert posix_fs.cat(["data/c.txt", "data/d.txt"]) == {"data/c.txt": b"a", "data/d.txt": b"b"}
+    assert posix_fs.find("data/") == ["data/c.txt", "data/d.txt"]

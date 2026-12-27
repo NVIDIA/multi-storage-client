@@ -19,6 +19,8 @@ import os
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from glob import has_magic
+from pathlib import PurePosixPath
 from typing import Any
 
 from fsspec.asyn import AsyncFileSystem, _run_coros_in_chunks
@@ -171,26 +173,80 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
         """
         return await self.asynchronize_sync(self.rm_file, path, **kwargs)
 
+    async def _expand_rm_path(self, path: str, recursive: bool) -> list[str]:
+        """
+        Expands a path to remove if it's a pattern. A path which exists as written isn't treated as a pattern.
+
+        :param path: The path or pattern to expand.
+        :param recursive: Whether the pattern can match directories.
+
+        :return: The paths to remove. Empty if nothing matches the pattern.
+
+        :raises ValueError: If the pattern matches a directory and ``recursive`` is false.
+        """
+        if not has_magic(path) or await self._exists(path):
+            return [path]
+
+        matches = await self._glob(path, detail=True)
+        if not recursive:
+            for name, info in matches.items():
+                if info["type"] == "directory":
+                    raise ValueError(f"'{name}' is a directory. Set recursive=True to delete entire directory.")
+        return list(matches)
+
     async def _rm(self, path, recursive=False, batch_size=None, **kwargs):
         """
-        Asynchronously removes a file or directory.
-        Instead of using the implementation in the parent class to expand the path and parallel delete the files,
-        we explicitly pass down the recursive value and use the delete method in the StorageClient to handle the directory deletion.
+        Asynchronously removes files or directories.
+        Unlike the implementation in the parent class, directories aren't expanded into their files. The recursive value
+        is passed down so the delete method in the StorageClient handles the directory deletion.
 
-        :param path: The file or directory path to remove.
+        :param path: The path or glob pattern to remove, or a list of them.
         :param recursive: Whether to recursively remove directories.
-        :param batch_size: The number of files to process in each batch.
+        :param batch_size: The number of paths to remove concurrently.
         :param kwargs: Additional arguments for remove functionality.
-        """
 
-        if "recursive" not in kwargs:
-            kwargs["recursive"] = recursive
+        :raises FileNotFoundError: If there is nothing to remove.
+        :raises ValueError: If a directory would be removed and ``recursive`` is false.
+        """
+        paths = [path] if isinstance(path, (str, os.PathLike)) else path
+
+        targets: dict[str, str] = {}
+        for p in paths:
+            for target in await self._expand_rm_path(str(p).lstrip("/"), recursive):
+                targets.setdefault(self._strip_protocol(target), target)
+        if not targets:
+            raise FileNotFoundError(path)
+
+        # Removing a directory also removes everything under it.
+        if recursive:
+            targets = {
+                name: target
+                for name, target in targets.items()
+                if targets.keys().isdisjoint(map(str, PurePosixPath(name).parents))
+            }
 
         return await _run_coros_in_chunks(
-            [self._rm_file(path, **kwargs)],
-            batch_size=-1,  # no throttling
+            [self._rm_file(target, recursive=recursive, **kwargs) for target in targets.values()],
+            batch_size=batch_size or self.batch_size,
             nofiles=True,
         )
+
+    def mv(self, path1, path2, recursive=False, maxdepth=None, **kwargs):
+        """
+        Moves files or directories.
+
+        :param path1: The source path, or a list of them. Glob patterns aren't supported.
+        :param path2: The destination path, or a list of them.
+        :param recursive: Whether to recursively move directories.
+        :param maxdepth: The maximum directory depth to copy.
+        :param kwargs: Additional arguments for move functionality.
+
+        :raises ValueError: If a source path is a glob pattern.
+        """
+        # The parent class expands patterns again after copying, so it could delete the copies.
+        if any(has_magic(str(p)) for p in ([path1] if isinstance(path1, (str, os.PathLike)) else path1)):
+            raise ValueError(f"Cannot move '{path1}' because glob patterns are not supported.")
+        super().mv(path1, path2, recursive=recursive, maxdepth=maxdepth, **kwargs)
 
     def cp_file(self, path1: str, path2: str, **kwargs: Any):
         """
