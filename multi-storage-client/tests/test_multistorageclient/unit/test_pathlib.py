@@ -27,6 +27,7 @@ import pytest
 import multistorageclient as msc
 from multistorageclient.cache import CacheManager
 from multistorageclient.caching.cache_config import CacheConfig
+from multistorageclient.providers.posix_file import PosixFileStorageProvider
 from test_multistorageclient.unit.utils import config, tempdatastore
 
 MB = 1024 * 1024
@@ -421,9 +422,12 @@ def test_rename_to_itself(two_profiles, path):
     assert path.read_bytes() == b"content"
 
 
-@pytest.mark.parametrize("name", ["run[1]", "run?", "run*"])
-def test_glob_treats_directory_name_literally(two_profiles, name):
+@pytest.mark.parametrize("name", ["run[1]", "run?", "run*", "run\\*", "run\\"])
+@pytest.mark.parametrize("restricted", [False, True], ids=["glob", "wcmatch"])
+def test_glob_treats_directory_name_literally(two_profiles, monkeypatch, restricted, name):
     """Only the pattern is matched as a glob, not the directory it is applied to."""
+    # A restricted provider matches keys with wcmatch, like the object stores do.
+    monkeypatch.setattr(PosixFileStorageProvider, "_restrict_to_base_path", restricted)
     directory = msc.Path(f"msc://a/{name}")
     for path in (directory / "a.txt", directory / "sub/b.txt", msc.Path("msc://a/run1/unrelated.txt")):
         path.write_bytes(b"content")
