@@ -29,6 +29,7 @@ import weakref
 from collections.abc import Callable, Iterator
 from io import BytesIO, IOBase, StringIO
 from typing import IO, TYPE_CHECKING, Any, cast
+from uuid import uuid4
 
 import xattr
 
@@ -1083,10 +1084,14 @@ class PosixFile(_ProcessLocalStream, IOBase, IO):
 
         if "w" in mode and self._atomic:
             # Create a temporary file in the same directory as the target file
-            self._temp_path = os.path.join(
-                os.path.dirname(self._real_path), f".{os.path.basename(self._real_path)}.tmp"
-            )
-            self._file = open(self._temp_path, mode=mode, buffering=buffering, encoding=encoding)  # noqa: SIM115
+            temp_path = os.path.join(os.path.dirname(self._real_path), f".msc-{uuid4().hex}.tmp")
+            try:
+                self._file = open(  # noqa: SIM115
+                    temp_path, mode=mode, buffering=buffering, encoding=encoding, opener=self._open_temp_file
+                )
+            except BaseException:
+                self._cleanup_failed_write()
+                raise
         else:
             self._file = storage_provider._open_file(self._real_path, mode=mode, buffering=buffering, encoding=encoding)
 
@@ -1098,6 +1103,21 @@ class PosixFile(_ProcessLocalStream, IOBase, IO):
             logger.warning("Failed to initialize file descriptor metrics: %s", error, exc_info=True)
 
         self._attributes = attributes
+
+    def _open_temp_file(self, path: str, flags: int) -> int:
+        fd = os.open(path, flags | os.O_EXCL, 0o666)
+        self._temp_path = path
+        return fd
+
+    def _cleanup_failed_write(self) -> None:
+        if not hasattr(self, "_temp_path"):
+            return
+        try:
+            os.unlink(self._temp_path)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            logger.warning("Could not remove temporary file %s: %s", self._temp_path, error)
 
     @property
     def name(self) -> str:
@@ -1196,23 +1216,35 @@ class PosixFile(_ProcessLocalStream, IOBase, IO):
         if self.closed:
             return
 
+        self._close_descriptor()
+        if self._atomic and "w" in self._mode:
+            try:
+                self._set_attributes(self._temp_path)
+                # Rename the temporary file to the target file
+                os.rename(self._temp_path, self._real_path)
+            except BaseException:
+                self._cleanup_failed_write()
+                raise
+        elif "w" in self._mode or "a" in self._mode:
+            self._set_attributes(self._real_path)
+
+    def _close_descriptor(self) -> None:
         try:
             self._file.close()
+        except BaseException:
+            self._cleanup_failed_write()
+            raise
         finally:
             if self._file.closed:
                 self._record_file_descriptor_release()
 
-        if self._atomic and "w" in self._mode:
-            # Rename the temporary file to the target file
-            os.rename(self._temp_path, self._real_path)
-
-        if self._attributes and ("w" in self._mode or "a" in self._mode):
-            validated_attributes = validate_attributes(self._attributes)
-            if validated_attributes:
-                try:
-                    xattr.setxattr(self._real_path, "user.json", json.dumps(validated_attributes).encode("utf-8"))
-                except OSError as e:
-                    logger.warning("Failed to set extended attributes on %s: %s", self._real_path, e)
+    def _set_attributes(self, path: str) -> None:
+        validated_attributes = validate_attributes(self._attributes)
+        if validated_attributes:
+            try:
+                xattr.setxattr(path, "user.json", json.dumps(validated_attributes).encode("utf-8"))
+            except OSError as e:
+                logger.warning("Failed to set extended attributes on %s: %s", self._real_path, e)
 
     def resolve_filesystem_path(self) -> str:
         """Return the local filename for an ordinary POSIX profile."""
@@ -1231,11 +1263,7 @@ class PosixFile(_ProcessLocalStream, IOBase, IO):
             return
 
         if self._atomic and "w" in self._mode:
-            try:
-                self._file.close()
-            finally:
-                if self._file.closed:
-                    self._record_file_descriptor_release()
+            self._close_descriptor()
             os.unlink(self._temp_path)
 
     def _record_file_descriptor_release(self) -> None:

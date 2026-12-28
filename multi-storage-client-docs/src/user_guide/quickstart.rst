@@ -26,6 +26,11 @@ The MSC can be used without any configuration to access POSIX paths. When no con
    with msc.open("/path/to/file.txt", "r") as f:
        print(f.read())
 
+On POSIX paths, ``msc.open()`` and ``client.open()`` use atomic writes by default in
+``"w"`` and ``"wb"`` modes. Each writer uses a separate temporary file in the
+destination directory. If writers overlap, the last successful rename on close
+determines the file's contents. Calling ``discard()`` cancels only that writer's changes.
+
 For more advanced usage, you'll want to create an MSC configuration. This configuration defines profiles which define
 :term:`provider` configurations for different storage backends like S3, GCS, etc.
 
