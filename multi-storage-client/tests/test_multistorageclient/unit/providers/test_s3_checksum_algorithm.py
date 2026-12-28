@@ -234,6 +234,7 @@ def test_large_buffer_with_trailing_slash_key_uses_boto3(rust_client_cls: MagicM
 @pytest.mark.parametrize("multipart_threshold", [1, 1024])
 @patch("multistorageclient.providers.s3.RustClient")
 def test_transfers_with_trailing_slash_key_use_boto3(rust_client_cls: MagicMock, tmp_path, multipart_threshold: int):
+    """Uploads, reads and downloads of keys ending in a slash bypass the Rust client and keep the exact key."""
     rust_client_cls.return_value = MagicMock()
     provider = _make_provider(rust_client={})
     s3_client = provider._s3_client = MagicMock()
