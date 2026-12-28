@@ -249,6 +249,9 @@ class StorageClient(AbstractStorageClient):
         attributes: dict[str, Any] | None = None,
         prefetch_file: bool | None = None,
         writer_options: StreamingWriterOptions | None = None,
+        *,
+        errors: str | None = None,
+        newline: str | None = None,
     ) -> PosixFile | ObjectFile:
         """
         Open a file for reading or writing.
@@ -271,6 +274,8 @@ class StorageClient(AbstractStorageClient):
             If None, inherits from cache configuration.
         :param writer_options: Stream the object through a bounded multipart upload instead of buffering it in memory.
             Only valid with mode ``"wb"`` on a storage provider that supports streaming writes.
+        :param errors: How to handle encoding and decoding errors in text mode.
+        :param newline: Controls line endings when reading and writing text, as in Python's ``open``.
         :return: A file-like object (PosixFile or ObjectFile) for the specified path.
         :raises FileNotFoundError: If the file does not exist (read mode).
         :raises ValueError: If ``writer_options`` is set with a mode other than ``"wb"``.
@@ -281,6 +286,8 @@ class StorageClient(AbstractStorageClient):
             mode=mode,
             buffering=buffering,
             encoding=encoding,
+            errors=errors,
+            newline=newline,
             disable_read_cache=disable_read_cache,
             memory_load_limit=memory_load_limit,
             atomic=atomic,

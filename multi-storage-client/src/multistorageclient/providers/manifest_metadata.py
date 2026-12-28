@@ -20,7 +20,7 @@ import logging
 import os
 import posixpath
 import uuid
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -251,7 +251,7 @@ class ManifestMetadataProvider(MetadataProvider):
     def _write_manifest_files(
         self,
         storage_provider: StorageProvider,
-        object_metadata: list[ManifestObjectMetadata],
+        object_metadata: Collection[ManifestObjectMetadata],
         manifest_format: ManifestFormat | str = ManifestFormat.JSONL,
     ) -> None:
         """
@@ -264,9 +264,6 @@ class ManifestMetadataProvider(MetadataProvider):
         :param object_metadata: ManifestObjectMetadata objects to include in manifest.
         :param manifest_format: Format for manifest parts. Defaults to ManifestFormat.JSONL.
         """
-        if not object_metadata:
-            return
-
         base_path = self._manifest_path
         manifest_base_path = base_path
 
@@ -284,25 +281,26 @@ class ManifestMetadataProvider(MetadataProvider):
         current_time_str = current_time.isoformat(timespec="seconds")
         manifest_folderpath = os.path.join(manifest_base_path, DEFAULT_MANIFEST_BASE_DIR, current_time_str)
 
-        format_handler = get_format_handler(manifest_format)
-        suffix = format_handler.get_file_suffix()
-
-        # A published index must keep pointing to the same part even if a later
-        # publication reuses the timestamped index path.
-        part_sequence_number = 1
-        manifest_part_file_path = os.path.join(
-            MANIFEST_PARTS_CHILD_DIR,
-            uuid.uuid4().hex,
-            f"{MANIFEST_PART_PREFIX}{part_sequence_number:0{SEQUENCE_PADDING}}{suffix}",
-        )
-
         format_value = manifest_format.value if isinstance(manifest_format, ManifestFormat) else manifest_format
-        manifest = Manifest(
-            version="1", parts=[ManifestPartReference(path=manifest_part_file_path)], format=format_value
-        )
+        manifest = Manifest(version="1", parts=[], format=format_value)
+        if object_metadata:
+            format_handler = get_format_handler(manifest_format)
+            suffix = format_handler.get_file_suffix()
 
-        manifest_part_content = format_handler.write_part(list(object_metadata))
-        storage_provider.put_object(os.path.join(manifest_folderpath, manifest_part_file_path), manifest_part_content)
+            # A published index must keep pointing to the same part even if a later
+            # publication reuses the timestamped index path.
+            part_sequence_number = 1
+            manifest_part_file_path = os.path.join(
+                MANIFEST_PARTS_CHILD_DIR,
+                uuid.uuid4().hex,
+                f"{MANIFEST_PART_PREFIX}{part_sequence_number:0{SEQUENCE_PADDING}}{suffix}",
+            )
+
+            manifest_part_content = format_handler.write_part(list(object_metadata))
+            storage_provider.put_object(
+                os.path.join(manifest_folderpath, manifest_part_file_path), manifest_part_content
+            )
+            manifest.parts.append(ManifestPartReference(path=manifest_part_file_path))
 
         manifest_file_path = os.path.join(manifest_folderpath, MANIFEST_INDEX_FILENAME)
         manifest_content = manifest.to_json()
@@ -584,18 +582,17 @@ class ManifestMetadataProvider(MetadataProvider):
         return False
 
     def commit_updates(self) -> None:
+        """Publish pending changes, keeping them available for retry if publication fails."""
         if not self._pending_adds and not self._pending_removes:
             return
 
-        if self._pending_adds:
-            self._files.update(self._pending_adds)
-            self._pending_adds = {}
-
+        files = self._files | self._pending_adds
         for path in self._pending_removes:
-            self._files.pop(path)
-        self._pending_removes = set()
+            files.pop(path)
 
         # Serialize ManifestObjectMetadata directly
         # to_dict() will include all fields including physical_path
-        object_metadata = list(self._files.values())
-        self._write_manifest_files(self._storage_provider, object_metadata, manifest_format=self._format)
+        self._write_manifest_files(self._storage_provider, files.values(), manifest_format=self._format)
+        self._files = files
+        self._pending_adds.clear()
+        self._pending_removes.clear()

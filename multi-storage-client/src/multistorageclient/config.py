@@ -656,7 +656,6 @@ class StorageClientConfigLoader:
     _profiles: dict[str, Any]
     _profile: str
     _profile_dict: dict[str, Any]
-    _opentelemetry_dict: dict[str, Any] | None
     _telemetry_provider: Callable[[], Telemetry] | None
     _cache_dict: dict[str, Any] | None
 
@@ -703,7 +702,6 @@ class StorageClientConfigLoader:
         self._profile = profile
         self._profile_dict = ImmutableDict(profile_dict)
 
-        self._opentelemetry_dict = config_dict.get("opentelemetry", None)
         # Multiprocessing unpickles during the Python interpreter's bootstrap phase for new processes.
         # New processes (e.g. multiprocessing manager server) can't be created during this phase.
         #

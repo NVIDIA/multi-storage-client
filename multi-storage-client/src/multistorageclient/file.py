@@ -30,6 +30,7 @@ import weakref
 from collections.abc import Callable, Iterator
 from io import BytesIO, IOBase, StringIO
 from typing import IO, TYPE_CHECKING, Any, cast
+from uuid import uuid4
 
 import xattr
 
@@ -453,6 +454,9 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
         attributes: dict[str, Any] | None = None,
         prefetch_file: bool | None = None,
         streaming_writer: StreamingObjectWriter | None = None,
+        *,
+        errors: str | None = None,
+        newline: str | None = None,
     ):
         """
         Initialize the ObjectFile instance.
@@ -469,6 +473,8 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
             ``memory_load_limit``. If None, inherits from the cache configuration or defaults to True without a cache.
         :param streaming_writer: A writer that publishes the object on close. Only valid with mode 'wb', which then
             streams the object instead of buffering it until close.
+        :param errors: How to handle encoding and decoding errors in text mode.
+        :param newline: Controls line endings in text mode.
         """
         self._check_reference_open(storage_client, mode)
         if mode not in ("r", "w", "rb", "wb", "a", "ab"):
@@ -484,6 +490,9 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
         self._storage_client = storage_client
         self._remote_path = remote_path
         self._encoding = encoding
+        self._errors = errors
+        self._newline = newline
+        self._text_buffer: BytesIO | None = None
         self._cache_manager = storage_client._cache_manager
         self._memory_load_limit = memory_load_limit
         self._open_files = []
@@ -520,6 +529,8 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                         mode=self._mode,
                         check_source_version=SourceVersionCheckMode.DISABLE,
                         encoding=self._text_encoding(),
+                        errors=self._errors,
+                        newline=self._newline,
                     )
                 if cached_file is not None:
                     self._file = cached_file
@@ -583,6 +594,15 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
 
         if self._mode in ("rb", "wb", "ab"):
             self._file = BytesIO()
+        elif self._mode in ("r", "w") and (self._errors is not None or self._newline is not None):
+            # Providers encode and decode StringIO themselves. Transfer bytes and apply the requested options here.
+            self._text_buffer = BytesIO()
+            self._file = io.TextIOWrapper(
+                self._text_buffer,
+                encoding=self._encoding if self._encoding is not None else "utf-8",
+                errors=self._errors,
+                newline=self._newline,
+            )
         else:
             self._file = StringIO()
 
@@ -652,6 +672,8 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                 source_version,
                 self._check_source_version,
                 encoding=self._text_encoding(),
+                errors=self._errors,
+                newline=self._newline,
             )
             if file_object is None:
                 raise FileNotFoundError(f"Unexpected error, file not found at {self._remote_path}")
@@ -717,7 +739,9 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                 return self._open_large_file()
 
             self._create_fileobj()
-            self._storage_client.download_file(self._remote_path, self._file, self._object_metadata)
+            self._storage_client.download_file(
+                self._remote_path, self._text_buffer or self._file, self._object_metadata
+            )
             self._file.seek(0)
         except Exception as error:
             self._download_error = error
@@ -890,7 +914,7 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
         if self.readable():
             self._wait_for_download()
 
-        if isinstance(self._file, (StringIO, BytesIO)):
+        if self._text_buffer is not None or isinstance(self._file, (StringIO, BytesIO)):
             # In-memory file objects (StringIO/BytesIO) don't have real file descriptors.
             # Create a temporary file once and return its file descriptor when needed for operations that require one.
             if not hasattr(self, "_temp_fd_holder"):
@@ -964,7 +988,9 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
             self._file.close()
         elif self._mode in ("w", "wb"):
             self._file.seek(0)
-            self._storage_client.upload_file(self._remote_path, self._file, attributes=self._attributes)
+            self._storage_client.upload_file(
+                self._remote_path, self._text_buffer or self._file, attributes=self._attributes
+            )
         elif self._mode in ("a", "ab"):
             # The append mode downloads the file first (if applicable), then upload it again with the appended content.
             temp_file_path = self._generate_temp_file_path()
@@ -984,7 +1010,9 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                     pass
 
                 # Append the content to the downloaded file
-                with open(temp_file_path, self._mode, encoding=self._encoding) as fp:
+                with open(
+                    temp_file_path, self._mode, encoding=self._encoding, errors=self._errors, newline=self._newline
+                ) as fp:
                     self._file.seek(0)
                     fp.write(self._file.read())
 
@@ -1070,6 +1098,9 @@ class PosixFile(_ProcessLocalStream, IOBase, IO):
         encoding: str | None = None,
         atomic: bool = True,
         attributes: dict[str, Any] | None = None,
+        *,
+        errors: str | None = None,
+        newline: str | None = None,
     ):
         self._check_reference_open(storage_client, mode)
         self._storage_client = storage_client
@@ -1097,12 +1128,19 @@ class PosixFile(_ProcessLocalStream, IOBase, IO):
 
         if "w" in mode and self._atomic:
             # Create a temporary file in the same directory as the target file
-            self._temp_path = os.path.join(
-                os.path.dirname(self._real_path), f".{os.path.basename(self._real_path)}.tmp"
-            )
-            self._file = open(self._temp_path, mode=mode, buffering=buffering, encoding=encoding)  # noqa: SIM115
+            temp_path = os.path.join(os.path.dirname(self._real_path), f".msc-{uuid4().hex}.tmp")
+            try:
+                self._file = open(  # noqa: SIM115
+                    temp_path, mode=mode, buffering=buffering, encoding=encoding, opener=self._open_temp_file
+                )
+            except BaseException:
+                self._cleanup_failed_write()
+                raise
         else:
             self._file = storage_provider._open_file(self._real_path, mode=mode, buffering=buffering, encoding=encoding)
+
+        if errors is not None or newline is not None:
+            cast(io.TextIOWrapper, self._file).reconfigure(errors=errors, newline=newline)
 
         self._file_descriptor_open_time = time.perf_counter()
         self._file_descriptor_close_callback: Callable[[float], None] | None = None
@@ -1112,6 +1150,21 @@ class PosixFile(_ProcessLocalStream, IOBase, IO):
             logger.warning("Failed to initialize file descriptor metrics: %s", error, exc_info=True)
 
         self._attributes = attributes
+
+    def _open_temp_file(self, path: str, flags: int) -> int:
+        fd = os.open(path, flags | os.O_EXCL, 0o666)
+        self._temp_path = path
+        return fd
+
+    def _cleanup_failed_write(self) -> None:
+        if not hasattr(self, "_temp_path"):
+            return
+        try:
+            os.unlink(self._temp_path)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            logger.warning("Could not remove temporary file %s: %s", self._temp_path, error)
 
     @property
     def name(self) -> str:
@@ -1210,23 +1263,35 @@ class PosixFile(_ProcessLocalStream, IOBase, IO):
         if self.closed:
             return
 
+        self._close_descriptor()
+        if self._atomic and "w" in self._mode:
+            try:
+                self._set_attributes(self._temp_path)
+                # Rename the temporary file to the target file
+                os.rename(self._temp_path, self._real_path)
+            except BaseException:
+                self._cleanup_failed_write()
+                raise
+        elif "w" in self._mode or "a" in self._mode:
+            self._set_attributes(self._real_path)
+
+    def _close_descriptor(self) -> None:
         try:
             self._file.close()
+        except BaseException:
+            self._cleanup_failed_write()
+            raise
         finally:
             if self._file.closed:
                 self._record_file_descriptor_release()
 
-        if self._atomic and "w" in self._mode:
-            # Rename the temporary file to the target file
-            os.rename(self._temp_path, self._real_path)
-
-        if self._attributes and ("w" in self._mode or "a" in self._mode):
-            validated_attributes = validate_attributes(self._attributes)
-            if validated_attributes:
-                try:
-                    xattr.setxattr(self._real_path, "user.json", json.dumps(validated_attributes).encode("utf-8"))
-                except OSError as e:
-                    logger.warning("Failed to set extended attributes on %s: %s", self._real_path, e)
+    def _set_attributes(self, path: str) -> None:
+        validated_attributes = validate_attributes(self._attributes)
+        if validated_attributes:
+            try:
+                xattr.setxattr(path, "user.json", json.dumps(validated_attributes).encode("utf-8"))
+            except OSError as e:
+                logger.warning("Failed to set extended attributes on %s: %s", self._real_path, e)
 
     def resolve_filesystem_path(self) -> str:
         """Return the local filename for an ordinary POSIX profile."""
@@ -1245,11 +1310,7 @@ class PosixFile(_ProcessLocalStream, IOBase, IO):
             return
 
         if self._atomic and "w" in self._mode:
-            try:
-                self._file.close()
-            finally:
-                if self._file.closed:
-                    self._record_file_descriptor_release()
+            self._close_descriptor()
             os.unlink(self._temp_path)
 
     def _record_file_descriptor_release(self) -> None:
