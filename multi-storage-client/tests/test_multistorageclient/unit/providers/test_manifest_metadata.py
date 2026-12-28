@@ -782,6 +782,19 @@ def test_manifest_metadata_allow_overwrites(temp_data_store_type: type[tempdatas
         storage_provider.put_object("scan/new.txt", b"changed")
         storage_client_with_overwrite.commit_metadata(prefix="scan/new.txt")
         assert storage_client_with_overwrite.info("scan/new.txt").content_length == len(b"changed")
+        # The same for a deleted link without a target, a deleted link to itself and a deleted directory entry
+        another_object = storage_provider.get_object_metadata("scan/deleted.txt")
+        for entry in (
+            another_object.replace(symlink_target="missing.txt"),
+            another_object.replace(symlink_target="deleted.txt"),
+            another_object.replace(type="directory"),
+        ):
+            metadata_provider.add_file("scan/deleted.txt", entry)
+            storage_client_with_overwrite.commit_metadata()
+            metadata_provider.remove_file("scan/deleted.txt")
+            storage_client_with_overwrite.commit_metadata(prefix="scan/")
+            with pytest.raises(FileNotFoundError):
+                metadata_provider.get_object_metadata("scan/deleted.txt")
         storage_client_no_overwrite.delete(test_path2)
         storage_provider.put_object(test_path2, b"another object")
         with pytest.raises(FileExistsError):

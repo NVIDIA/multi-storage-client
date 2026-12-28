@@ -1236,15 +1236,11 @@ class SingleStorageClient(AbstractStorageClient):
 
                     for obj in self._storage_provider.list_objects(physical_prefix):
                         virtual_path = obj.key[len(physical_base) :].lstrip("/")
-                        if (
-                            self._metadata_provider.allow_overwrites()
-                            and self._metadata_provider.realpath(virtual_path).exists
+                        if self._metadata_provider.allow_overwrites() and self._metadata_provider.has_pending_remove(
+                            virtual_path
                         ):
-                            try:
-                                self._metadata_provider.get_object_metadata(virtual_path, include_pending=True)
-                            except FileNotFoundError:
-                                # The path has an uncommitted delete, which the scan must not undo.
-                                continue
+                            # The scan must not undo an uncommitted delete.
+                            continue
                         self._metadata_provider.add_file(virtual_path, obj)
                 self._metadata_provider.commit_updates()
 

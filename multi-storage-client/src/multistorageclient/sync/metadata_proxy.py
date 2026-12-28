@@ -97,6 +97,9 @@ class QueueBackedMetadataProvider(MetadataProvider):
     def generate_physical_path(self, logical_path: str, for_overwrite: bool = False) -> ResolvedPath:
         return self._delegate.generate_physical_path(logical_path, for_overwrite)
 
+    def has_pending_remove(self, path: str) -> bool:
+        return self._delegate.has_pending_remove(path)
+
     def is_writable(self) -> bool:
         return self._delegate.is_writable()
 
