@@ -14,7 +14,6 @@
 # limitations under the License.
 
 import builtins
-import glob
 import logging
 import os
 import stat
@@ -901,24 +900,6 @@ class CacheManager:
 
         data = bytes(result[:result_offset])
         return CacheReadResult(data, tuple(cached_ranges)) if downloaded else CacheReadResult.from_cache(data)
-
-    def _invalidate_chunks(self, cache_path: str):
-        """Delete all chunks and metadata for a path.
-
-        Removes all chunk files associated with the given cache path by finding
-        all files matching the pattern '.{base}#chunk*' and deleting them.
-
-        :param cache_path: The base cache path for which to invalidate all chunks
-        """
-        cache_dir = os.path.dirname(cache_path)
-        base_name = os.path.basename(cache_path)
-        pattern = os.path.join(cache_dir, f".{base_name}#chunk*")
-
-        for path in glob.glob(pattern):
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
 
     def _read_range_from_full_cached_file(
         self,
