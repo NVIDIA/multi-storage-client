@@ -217,6 +217,20 @@ def test_rust_uploads_receive_attributes(rust_client_cls: MagicMock, tmp_path):
 
 
 @patch("multistorageclient.providers.s3.RustClient")
+def test_large_buffer_with_trailing_slash_key_uses_boto3(rust_client_cls: MagicMock):
+    rust_client_cls.return_value = MagicMock()
+    provider = _make_provider(rust_client={})
+    provider._s3_client = MagicMock()
+    provider._multipart_threshold = 1
+
+    with patch("multistorageclient.providers.s3.run_async_rust_client_method") as run_rust:
+        provider._upload_file("test-bucket/dir/", io.BytesIO(b"payload"))
+
+    run_rust.assert_not_called()
+    assert provider._s3_client.upload_fileobj.call_args.kwargs["Key"] == "dir/"
+
+
+@patch("multistorageclient.providers.s3.RustClient")
 def test_rust_invalid_metadata_reports_context(rust_client_cls: MagicMock):
     rust_client_cls.return_value = MagicMock()
     provider = _make_provider(rust_client={})

@@ -1182,6 +1182,8 @@ class S3StorageProvider(BaseStorageProvider):
 
                 if (
                     self._rust_client
+                    # Rust client doesn't support creating objects with trailing /, see https://github.com/apache/arrow-rs/issues/7026
+                    and not remote_path.endswith("/")
                     and isinstance(f, io.BytesIO)
                     and "ContentType" not in extra_args
                     and "StorageClass" not in extra_args
