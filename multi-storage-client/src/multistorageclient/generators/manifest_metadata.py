@@ -13,10 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import json
 from concurrent.futures import ThreadPoolExecutor
 
-from multistorageclient.types import ObjectMetadata
 from multistorageclient.utils import calculate_worker_processes_and_threads
 
 from .. import StorageClient
@@ -28,16 +26,6 @@ class ManifestMetadataGenerator:
     """
     Generates a file metadata manifest for use with a :py:class:`multistorageclient.providers.ManifestMetadataProvider`.
     """
-
-    @staticmethod
-    def _generate_manifest_part_body(object_metadata: list[ObjectMetadata]) -> bytes:
-        return "\n".join(
-            [
-                json.dumps({**metadata_dict, "size_bytes": metadata_dict.pop("content_length")})
-                for metadata in object_metadata
-                for metadata_dict in [metadata.to_dict()]
-            ]
-        ).encode(encoding="utf-8")
 
     @staticmethod
     def generate_and_write_manifest(

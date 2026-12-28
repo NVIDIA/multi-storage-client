@@ -25,6 +25,8 @@ from unittest.mock import patch
 import pytest
 
 import multistorageclient as msc
+from multistorageclient.cache import CacheManager
+from multistorageclient.caching.cache_config import CacheConfig
 from test_multistorageclient.unit.utils import config, tempdatastore
 
 MB = 1024 * 1024
@@ -128,6 +130,53 @@ def test_path_open(file_storage_config):
         create_file(path)
         with path.open("r") as f:
             assert f.read() == "1.1.1.1"
+
+
+@pytest.fixture(params=["posix", "object", "cached"])
+def text_path(request, file_storage_config, tmp_path, monkeypatch):
+    path = msc.Path(tmp_path / "text.txt")
+    client = path._storage_client.delegate
+    if request.param != "posix":
+        monkeypatch.setattr(client, "_is_posix_file_storage_provider", lambda: False)
+    if request.param == "cached":
+        cache = CacheManager(
+            profile="data",
+            cache_config=CacheConfig(
+                location=str(tmp_path / "cache"), size="10M", cache_line_size="1M", check_source_version=False
+            ),
+        )
+        monkeypatch.setattr(client, "_cache_manager", cache)
+    return path
+
+
+def test_path_open_text_read_options(text_path):
+    text_path.write_bytes(b"a\xff\r\nb\rc\n")
+    with text_path.open("r", encoding="ascii", errors="replace", newline="") as f:
+        assert f.readlines() == ["a\ufffd\r\n", "b\r", "c\n"]
+    with text_path.open("r", encoding="ascii", errors="ignore", newline="\r") as f:
+        assert f.readlines() == ["a\r", "\nb\r", "c\n"]
+    with text_path.open("r", encoding="ascii", errors="ignore") as f:
+        assert f.read() == "a\nb\nc\n"
+    with text_path.open("r", encoding="latin-1", newline="") as f:
+        assert f.read() == "a\u00ff\r\nb\rc\n"
+
+
+@pytest.mark.parametrize("mode", ["w", "a"])
+def test_path_open_text_write_options(text_path, mode):
+    text_path.write_bytes(b"start\n")
+    with text_path.open(mode, encoding="ascii", errors="replace", newline="\r\n") as f:
+        f.write("caf\u00e9\n")
+    assert text_path.read_bytes() == (b"start\n" if mode == "a" else b"") + b"caf?\r\n"
+
+
+@pytest.mark.parametrize(
+    "mode,options", [("w", {"newline": "invalid"}), ("wb", {"newline": ""}), ("wb", {"errors": "ignore"})]
+)
+def test_path_open_rejects_invalid_text_options_before_creating_file(tmp_path, mode, options):
+    path = msc.Path(tmp_path / "output.txt")
+    with pytest.raises(ValueError), path.open(mode, **options):
+        pass
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("buffer_type", [bytes, memoryview])

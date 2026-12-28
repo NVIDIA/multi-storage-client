@@ -393,6 +393,8 @@ Sync with cleanup (removes files in target not in source):
 
   $ msc sync msc://source-profile/data --target-url msc://target-profile/data --delete-unmatched-files
 
+When ``--include`` or ``--exclude`` patterns are given, ``--delete-unmatched-files`` only deletes target files that the patterns include. Target files that the patterns exclude are kept.
+
 The sync operation uses a parallel processing architecture with producer/consumer threads and multiple worker processes to maximize throughput. It efficiently compares files using metadata and only transfers files that have changed or are missing.
 
 For large files, the sync operation uses temporary files to avoid loading entire files into memory. Smaller files are transferred directly in memory for better performance.

@@ -10,13 +10,11 @@ A common approach is to prepare a manifest that includes metadata (e.g. object/f
 Manifest Format
 ***************
 
-The MSC supports a **manifest index** (JSON) that references one or more **parts manifests**. The main manifest or manifest index:
+MSC uses a JSON **manifest index** that references zero or more **manifest parts**. The index declares the manifest version, specifies the part format (JSONL or Parquet), and lists the path to each part.
 
-* Declares a version.
-* Lists each part manifest, including its path.
-* Specifies the format of the manifest parts (JSONL or Parquet).
+When you commit the deletion of the last file, MSC writes an index with ``"parts": []`` and no new part files. Readers that load the latest manifest see an empty dataset.
 
-The parts manifests can be stored in either:
+MSC supports two formats for manifest parts.
 
 * **JSON Lines (JSONL)** format (``.jsonl``): Each line is a separate object's metadata. JSONL is more scalable than a single JSON array for large manifests because each line can be processed incrementally, avoiding excessive memory usage.
 * **Parquet** format (``.parquet``): A columnar storage format that provides efficient compression and faster read performance for large datasets. Requires the ``pyarrow`` package.
@@ -84,6 +82,10 @@ Registering and converting object metadata preserves its storage class and symli
 
 Manifest loading accepts both Python ``bytes`` and Rust buffers. The JSON index is decoded
 directly from the buffer, so manifests can be read with the Rust client enabled.
+
+If writing a manifest part or index fails, the provider keeps the previous committed view and all pending changes.
+To retry without restaging the changes, call ``client.commit_metadata()`` on the same client.
+If you use the provider directly, call ``commit_updates()`` on the same provider.
 
 Generating Manifests
 --------------------
