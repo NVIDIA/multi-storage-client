@@ -236,6 +236,16 @@ def test_upload_file_object_removes_staging_file_on_failure(gcs_provider, tmp_pa
     assert _staging_files(tmp_path) == []
 
 
+def test_upload_file_object_succeeds_when_staging_file_cleanup_fails(gcs_provider):
+    with (
+        patch("multistorageclient.providers.gcs.transfer_manager.upload_chunks_concurrently") as upload_chunks,
+        patch("multistorageclient.providers.gcs.os.unlink", side_effect=PermissionError("in use")),
+    ):
+        assert gcs_provider._upload_file("bucket/key.bin", io.BytesIO(b"payload"), None) == 7
+
+    upload_chunks.assert_called_once()
+
+
 def test_download_file_object_removes_staging_file_on_failure(gcs_provider, tmp_path):
     metadata = ObjectMetadata(key="bucket/key.bin", content_length=7, last_modified=datetime(2025, 1, 1, tzinfo=UTC))
     with (

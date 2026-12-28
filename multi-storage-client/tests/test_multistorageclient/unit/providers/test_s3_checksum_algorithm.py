@@ -26,6 +26,7 @@ from multistorageclient.providers.s3 import (
     StaticS3CredentialsProvider,
 )
 from multistorageclient.providers.s8k import S8KStorageProvider
+from multistorageclient.types import AWARE_DATETIME_MIN, ObjectMetadata, Range
 
 
 def _make_provider(
@@ -228,6 +229,31 @@ def test_large_buffer_with_trailing_slash_key_uses_boto3(rust_client_cls: MagicM
 
     run_rust.assert_not_called()
     assert provider._s3_client.upload_fileobj.call_args.kwargs["Key"] == "dir/"
+
+
+@pytest.mark.parametrize("multipart_threshold", [1, 1024])
+@patch("multistorageclient.providers.s3.RustClient")
+def test_transfers_with_trailing_slash_key_use_boto3(rust_client_cls: MagicMock, tmp_path, multipart_threshold: int):
+    rust_client_cls.return_value = MagicMock()
+    provider = _make_provider(rust_client={})
+    s3_client = provider._s3_client = MagicMock()
+    s3_client.get_object.side_effect = lambda **_: {"Body": io.BytesIO(b"payload")}
+    s3_client.download_fileobj.side_effect = lambda **kwargs: kwargs["Fileobj"].write(b"payload")
+    provider._multipart_threshold = multipart_threshold
+    source = tmp_path / "source"
+    source.write_bytes(b"payload")
+    destination = tmp_path / "destination"
+    metadata = ObjectMetadata(key="test-bucket/dir/", content_length=7, last_modified=AWARE_DATETIME_MIN)
+
+    with patch("multistorageclient.providers.s3.run_async_rust_client_method") as run_rust:
+        provider._upload_file("test-bucket/dir/", str(source))
+        assert provider._get_object("test-bucket/dir/") == b"payload"
+        assert provider._get_object("test-bucket/dir/", Range(offset=0, size=7)) == b"payload"
+        provider._download_file("test-bucket/dir/", str(destination), metadata)
+
+    run_rust.assert_not_called()
+    assert destination.read_bytes() == b"payload"
+    assert {call.kwargs["Key"] for call in s3_client.method_calls} == {"dir/"}
 
 
 @patch("multistorageclient.providers.s3.RustClient")
