@@ -19,6 +19,7 @@ import tempfile
 import time
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -30,6 +31,7 @@ from multistorageclient.providers.manifest_metadata import (
     ManifestMetadataProvider,
 )
 from multistorageclient.providers.manifest_object_metadata import ManifestObjectMetadata
+from multistorageclient.providers.posix_file import PosixFileStorageProvider
 from multistorageclient.types import ObjectMetadata, ResolvedPathState
 from test_multistorageclient.unit.utils import tempdatastore
 
@@ -82,6 +84,37 @@ def test_manifest_parts_survive_republishing_the_same_index(monkeypatch: pytest.
 
     assert [entry.key for entry in first.list_objects("")] == ["first"]
     assert [entry.key for entry in latest.list_objects("")] == ["first", "second"]
+
+
+def test_manifest_commit_retries_after_index_write_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = PosixFileStorageProvider(base_path=str(tmp_path))
+    publisher = ManifestMetadataProvider(storage, "data", writable=True)
+    now = datetime.now(UTC)
+    publisher.add_file("old", ObjectMetadata(key="old", content_length=1, last_modified=now))
+    publisher.commit_updates()
+    publisher.remove_file("old")
+    publisher.add_file("new", ObjectMetadata(key="new", content_length=2, last_modified=now))
+
+    put_object = storage.put_object
+
+    def fail_index_write(path: str, body: bytes) -> None:
+        if path.endswith(MANIFEST_INDEX_FILENAME):
+            raise OSError("index write failed")
+        put_object(path, body)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "put_object", fail_index_write)
+        with pytest.raises(OSError, match="index write failed"):
+            publisher.commit_updates()
+
+    assert [entry.key for entry in publisher.list_objects("")] == ["old"]
+    assert publisher.get_object_metadata("new", include_pending=True).content_length == 2
+    with pytest.raises(FileNotFoundError):
+        publisher.get_object_metadata("old", include_pending=True)
+
+    publisher.commit_updates()
+    reader = ManifestMetadataProvider(storage, "data")
+    assert [entry.key for entry in reader.list_objects("")] == ["new"]
 
 
 @pytest.mark.parametrize(
