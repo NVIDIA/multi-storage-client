@@ -195,6 +195,12 @@ def test_manifest_metadata(temp_data_store_type: type[tempdatastore.TemporaryDat
         assert len(data_with_manifest_storage_client.glob(pattern=file_path)) == 1
         data_with_manifest_storage_client.commit_metadata()
         assert len(data_with_manifest_storage_client.glob(pattern=file_path)) == 0
+        reader = StorageClient(
+            config=StorageClientConfig.from_dict(
+                config_dict=storage_client_config_dict, profile=data_with_manifest_profile
+            )
+        )
+        assert list(reader.list()) == []
 
         # Upload the file.
         with tempfile.NamedTemporaryFile(delete=False) as temp_file:
@@ -352,6 +358,13 @@ def test_manifest_delete_many_missing_objects_is_idempotent():
 
         assert len(storage_client.glob(pattern=existing_path)) == 0
         assert len(storage_client.glob(pattern=missing_path)) == 0
+        reader = StorageClient(
+            config=StorageClientConfig.from_dict(
+                config_dict={"profiles": {profile: profile_config_dict}},
+                profile=profile,
+            )
+        )
+        assert list(reader.list()) == []
         storage_client.delete_many([missing_path, existing_path, another_missing_path])
 
 
