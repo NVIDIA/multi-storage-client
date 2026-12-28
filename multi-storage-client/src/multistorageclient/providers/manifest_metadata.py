@@ -575,7 +575,7 @@ class ManifestMetadataProvider(MetadataProvider):
             raise FileNotFoundError(f"Object {path} does not exist.")
         self._pending_removes.add(path)
 
-    def has_pending_remove(self, path: str) -> bool:
+    def _has_pending_remove(self, path: str) -> bool:
         return path in self._pending_removes
 
     def is_writable(self) -> bool:

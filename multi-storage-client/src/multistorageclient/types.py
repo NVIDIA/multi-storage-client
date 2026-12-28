@@ -799,7 +799,7 @@ class MetadataProvider(ABC):
         :param path: User-supplied virtual path
         """
 
-    def has_pending_remove(self, path: str) -> bool:
+    def _has_pending_remove(self, path: str) -> bool:
         """
         Returns ``True`` if the path itself was removed but the removal is not committed yet else ``False``.
 
