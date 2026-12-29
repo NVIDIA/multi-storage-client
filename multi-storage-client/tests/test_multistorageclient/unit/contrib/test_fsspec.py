@@ -13,9 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import glob
 import os
 import tempfile
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -61,6 +63,27 @@ def verify_fsspec_implementation(profile: str):
         fs.get(f"{profile}/f1.txt", os.path.join(tmpdir, "f1.txt"))
         assert os.path.exists(os.path.join(tmpdir, "f1.txt"))
         fs.put(os.path.join(tmpdir, "f1.txt"), f"{profile}/f1.txt")
+
+        fs.get(f"{profile}/a", os.path.join(tmpdir, "a"), recursive=True)
+        remote_files = fs.find(f"{profile}/a")
+        assert sorted(os.path.relpath(path, tmpdir) for path in glob.glob(f"{tmpdir}/a/**", recursive=True)) == [
+            "a",
+            "a/0001",
+            "a/0001/f1.txt",
+            "a/0001/f2.txt",
+            "a/b",
+            "a/b/0002",
+            "a/b/0002/f1.txt",
+            "a/b/0002/f2.txt",
+            "a/b/c",
+            "a/b/c/0003",
+            "a/b/c/0003/f1.txt",
+            "a/b/c/0003/f2.txt",
+            "a/f1.txt",
+            "a/f2.txt",
+        ]
+        downloaded = {path: Path(tmpdir, os.path.relpath(path, profile)).read_bytes() for path in remote_files}
+        assert downloaded == fs.cat(remote_files)
 
     # Cat
     assert len(fs.cat_file(f"{profile}/a/0001/f1.txt")) == 36

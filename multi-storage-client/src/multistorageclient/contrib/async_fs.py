@@ -234,12 +234,21 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
         """
         Downloads a file from the remote path to the local path.
 
+        A directory is created at the local path instead. Recursive fsspec downloads ask for
+        directories as well as files.
+
         :param rpath: The remote path of the file to download.
         :param lpath: The local path to store the file.
         :param kwargs: Additional arguments for file retrieval functionality.
+
+        :raises FileNotFoundError: If the remote path does not exist.
         """
         storage_client, rpath = self.resolve_path_and_storage_client(rpath)
-        storage_client.download_file(rpath, lpath)
+        metadata = storage_client.info(rpath)
+        if metadata.type == "directory":
+            os.makedirs(lpath, exist_ok=True)
+            return
+        storage_client.download_file(rpath, lpath, metadata)
 
     async def _get_file(self, rpath: str, lpath: str, **kwargs: Any) -> None:
         """
