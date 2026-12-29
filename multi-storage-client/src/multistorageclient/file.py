@@ -15,6 +15,7 @@
 
 from __future__ import annotations  # Enables forward references in type hints
 
+import contextlib
 import io
 import json
 import logging
@@ -1043,18 +1044,30 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                     f"Creating temporary file for {self._remote_path}. For better performance, please enable cache in the MSC config file."
                 )
                 # Create a temporary file and write the original bytes to it, whatever encoding they are in
-                if self._text_buffer is not None:
-                    content = self._text_buffer.getvalue()
-                else:
-                    self._file.seek(0)
-                    content = self._file.read()
-                    if isinstance(content, str):
-                        # Storage providers decode StringIO destinations as UTF-8.
-                        content = content.encode("utf-8")
                 temp_file = tempfile.NamedTemporaryFile(mode="wb", prefix=".msc_", delete=False)  # noqa: SIM115
-                temp_file.write(content)
-                # The caller opens the file by its path.
-                temp_file.flush()
+                try:
+                    self._file.seek(0)  # raises if this file is closed
+                    if isinstance(self._file, RemoteFileReader):
+                        # The object was not downloaded when it was opened, so download it to the file, by its current
+                        # size. A replica upload may still read the file under this name after the download returns.
+                        self._storage_client.download_file(self._remote_path, temp_file.name)
+                    else:
+                        if self._text_buffer is not None:
+                            content = self._text_buffer.getvalue()
+                        else:
+                            content = self._file.read()
+                            if isinstance(content, str):
+                                # Storage providers decode StringIO destinations as UTF-8.
+                                content = content.encode("utf-8")
+                        temp_file.write(content)
+                        # The caller opens the file by its path.
+                        temp_file.flush()
+                except BaseException:
+                    # After a failed write, close() tries to write the rest again and can fail too.
+                    with contextlib.suppress(OSError):
+                        temp_file.close()
+                    self._cleanup_temp_file(temp_file.name)
+                    raise
                 self._open_files.append(temp_file)
                 return temp_file.name
         else:

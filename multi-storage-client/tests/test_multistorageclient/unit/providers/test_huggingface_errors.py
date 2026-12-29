@@ -58,6 +58,24 @@ def test_download_missing_file_raises_file_not_found(hf_provider, tmp_path):
         hf_provider._download_file("data/a.bin", str(tmp_path / "a.bin"))
 
 
+@pytest.mark.parametrize("remote_path", ["model.bin", "data/model.bin", "copy.bin", "copy.bin/model.bin"])
+def test_download_keeps_other_files_beside_the_destination(hf_provider, tmp_path, remote_path):
+    """The Hub client writes the file under its repository path in the directory that it is given."""
+
+    def hf_hub_download(filename, local_dir, **kwargs):
+        path = Path(local_dir, filename)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"new")
+        return str(path)
+
+    hf_provider._hf_client.hf_hub_download.side_effect = hf_hub_download
+    (tmp_path / "model.bin").write_bytes(b"mine")
+
+    assert hf_provider._download_file(remote_path, str(tmp_path / "copy.bin")) == 3
+
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == {"model.bin": b"mine", "copy.bin": b"new"}
+
+
 @pytest.mark.parametrize(
     "error_type",
     [httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError, ConnectionError, TimeoutError, OSError],
