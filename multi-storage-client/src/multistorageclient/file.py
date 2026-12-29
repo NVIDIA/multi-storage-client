@@ -1042,11 +1042,19 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                 logger.warning(
                     f"Creating temporary file for {self._remote_path}. For better performance, please enable cache in the MSC config file."
                 )
-                # Create a temporary file and write the content to it
-                mode = "w" if self._mode == "r" else "wb"
-                temp_file = tempfile.NamedTemporaryFile(mode=mode, prefix=".msc_", delete=False)  # noqa: SIM115
-                self._file.seek(0)
-                temp_file.write(self._file.read())
+                # Create a temporary file and write the original bytes to it, whatever encoding they are in
+                if self._text_buffer is not None:
+                    content = self._text_buffer.getvalue()
+                else:
+                    self._file.seek(0)
+                    content = self._file.read()
+                    if isinstance(content, str):
+                        # Storage providers decode StringIO destinations as UTF-8.
+                        content = content.encode("utf-8")
+                temp_file = tempfile.NamedTemporaryFile(mode="wb", prefix=".msc_", delete=False)  # noqa: SIM115
+                temp_file.write(content)
+                # The caller opens the file by its path.
+                temp_file.flush()
                 self._open_files.append(temp_file)
                 return temp_file.name
         else:

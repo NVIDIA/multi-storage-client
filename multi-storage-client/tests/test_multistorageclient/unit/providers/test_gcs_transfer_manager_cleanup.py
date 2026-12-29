@@ -237,6 +237,7 @@ def test_upload_file_object_removes_staging_file_on_failure(gcs_provider, tmp_pa
 
 
 def test_upload_file_object_succeeds_when_staging_file_cleanup_fails(gcs_provider):
+    """A completed upload is not reported as failed when its staging file cannot be removed."""
     with (
         patch("multistorageclient.providers.gcs.transfer_manager.upload_chunks_concurrently") as upload_chunks,
         patch("multistorageclient.providers.gcs.os.unlink", side_effect=PermissionError("in use")),

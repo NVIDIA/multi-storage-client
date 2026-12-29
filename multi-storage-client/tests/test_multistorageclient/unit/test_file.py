@@ -957,6 +957,7 @@ def test_object_file_without_cache_opens_empty_file_when_prefetch_disabled(tmp_p
 
 @pytest.mark.parametrize("encoding", ["latin-1", "utf-16"])
 def test_object_file_without_cache_text_read_honors_encoding(tmp_path, encoding):
+    """An uncached text read decodes with the requested encoding."""
     text = "h\u00e9llo w\u00f6rld\n"
     client = _object_file_client(tmp_path)
     client.write("object.txt", text.encode(encoding))
@@ -965,8 +966,23 @@ def test_object_file_without_cache_text_read_honors_encoding(tmp_path, encoding)
         assert file.read() == text
 
 
+@pytest.mark.parametrize("encoding", [None, "latin-1", "utf-16"])
+def test_object_file_without_cache_exports_original_bytes(tmp_path, encoding):
+    """The exported path holds the object's own bytes and is complete while the file is open."""
+    client = _object_file_client(tmp_path)
+    content = "caf\u00e9\n".encode(encoding or "utf-8")
+    client.write("object.txt", content)
+
+    with ObjectFile(client, "object.txt", mode="r", encoding=encoding) as file:
+        exported = file.resolve_filesystem_path()
+        with open(exported, "rb") as fp:
+            assert fp.read() == content
+    os.unlink(exported)
+
+
 @pytest.mark.parametrize("encoding", ["latin-1", "utf-16"])
 def test_object_file_text_write_honors_encoding(tmp_path, encoding):
+    """A text write uploads bytes in the requested encoding."""
     text = "h\u00e9llo w\u00f6rld\n"
     client = _object_file_client(tmp_path)
 
@@ -977,6 +993,7 @@ def test_object_file_text_write_honors_encoding(tmp_path, encoding):
 
 
 def test_object_file_without_cache_accepts_locale_encoding(tmp_path):
+    """``encoding="locale"`` works and leaves line endings as they are."""
     client = _object_file_client(tmp_path)
 
     with ObjectFile(client, "object.txt", mode="w", encoding="locale") as file:
