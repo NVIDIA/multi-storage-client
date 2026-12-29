@@ -94,12 +94,10 @@ def verify_fsspec_implementation(profile: str):
     assert fs.exists(f"{profile}/pipe_file_rename.txt")
     fs.rm(f"{profile}/pipe_file_rename.txt")
 
-    # Delete a list of files
     fs.pipe({f"{profile}/rm/{name}": b"x" for name in ["1.txt", "2.txt", "3.txt", "4.bin"]})
     fs.rm([f"{profile}/rm/1.txt", f"msc://{profile}/rm/2.txt"])
     assert fs.find(f"{profile}/rm") == [f"{profile}/rm/3.txt", f"{profile}/rm/4.bin"]
 
-    # Delete files matching a pattern
     fs.rm(f"msc://{profile}/rm/*.txt")
     assert fs.find(f"{profile}/rm") == [f"{profile}/rm/4.bin"]
     fs.rm(f"{profile}/rm/4.bin")
@@ -139,6 +137,7 @@ def test_fsspec_implementation(temp_data_store_type: type[tempdatastore.Temporar
 
 @pytest.fixture
 def posix_fs():
+    """A filesystem with a POSIX profile named ``data``."""
     with tempdatastore.TemporaryPOSIXDirectory() as temp_data_store:
         config.setup_msc_config(config_dict={"profiles": {"data": temp_data_store.profile_config_dict()}})
         yield msc.async_fs.MultiStorageAsyncFileSystem()
@@ -154,10 +153,12 @@ def posix_fs():
         # Matches can be nested in other matches.
         ["data/**", True, []],
         [["data/d", "data/d/e", "data/d/1.txt"], True, ["data/a.txt", "data/b.txt"]],
+        [["data/d", "data/d/"], True, ["data/a.txt", "data/b.txt"]],
         [Path("data/a.txt"), False, ["data/b.txt", "data/d/1.txt", "data/d/e/2.txt"]],
     ],
 )
 def test_fsspec_rm_expands_paths(posix_fs, path, recursive, remaining):
+    """rm() removes every listed path and every pattern match."""
     posix_fs.pipe({f"data/{name}": b"x" for name in ["a.txt", "b.txt", "d/1.txt", "d/e/2.txt"]})
     posix_fs.rm(path, recursive=recursive)
     assert posix_fs.find("data/") == remaining
@@ -173,6 +174,7 @@ def test_fsspec_rm_expands_paths(posix_fs, path, recursive, remaining):
     ],
 )
 def test_fsspec_rm_errors_delete_nothing(posix_fs, path, error):
+    """rm() raises before removing anything if a path can't be removed."""
     files = ["data/a.txt", "data/d/1.txt"]
     posix_fs.pipe(dict.fromkeys(files, b"x"))
     with pytest.raises(error):
@@ -181,12 +183,14 @@ def test_fsspec_rm_errors_delete_nothing(posix_fs, path, error):
 
 
 def test_fsspec_rm_prefers_literal_path_over_pattern(posix_fs):
+    """A path that exists as written isn't treated as a pattern."""
     posix_fs.pipe({"data/a1.txt": b"x", "data/a[1].txt": b"x"})
     posix_fs.rm("data/a[1].txt")
     assert posix_fs.find("data/") == ["data/a1.txt"]
 
 
 def test_fsspec_rm_deletes_directory_with_one_call(posix_fs):
+    """A directory is removed with one recursive delete, not file by file."""
     posix_fs.pipe({"data/d/1.txt": b"x", "data/d/2.txt": b"x"})
     with patch.object(StorageClient, "delete", autospec=True, side_effect=StorageClient.delete) as delete:
         posix_fs.rm("data/d", recursive=True)
@@ -194,8 +198,23 @@ def test_fsspec_rm_deletes_directory_with_one_call(posix_fs):
     assert posix_fs.find("data/") == []
 
 
+@pytest.mark.parametrize(
+    argnames="path",
+    argvalues=[["data/a", "data/a/"], ["data/a", "data/a/b"], ["data/a", "data/a/", "data/a/b"]],
+)
+def test_fsspec_rm_object_and_prefix_with_same_name(path):
+    """Removing an object doesn't skip the objects under a prefix with the same name."""
+    with tempdatastore.TemporaryAzureBlobStorageContainer() as temp_data_store:
+        config.setup_msc_config(config_dict={"profiles": {"data": temp_data_store.profile_config_dict()}})
+        fs = msc.async_fs.MultiStorageAsyncFileSystem()
+        fs.pipe({"data/a": b"x", "data/a/b": b"y"})
+        fs.rm(path, recursive=True)
+        assert fs.find("data/") == []
+
+
 @pytest.mark.parametrize(argnames="path", argvalues=["data/*", ["data/a.txt", "data/*"]])
 def test_fsspec_mv_rejects_patterns(posix_fs, path):
+    """mv() rejects patterns before copying anything."""
     posix_fs.pipe("data/a.txt", b"x")
     with pytest.raises(ValueError, match="glob patterns are not supported"):
         posix_fs.mv(path, "data/new/", recursive=True)
@@ -203,6 +222,7 @@ def test_fsspec_mv_rejects_patterns(posix_fs, path):
 
 
 def test_fsspec_mv_list(posix_fs):
+    """mv() moves a list of paths to a list of destinations."""
     posix_fs.pipe({"data/a.txt": b"a", "data/b.txt": b"b"})
     posix_fs.mv(["data/a.txt", "data/b.txt"], ["data/c.txt", "data/d.txt"])
     assert posix_fs.cat(["data/c.txt", "data/d.txt"]) == {"data/c.txt": b"a", "data/d.txt": b"b"}

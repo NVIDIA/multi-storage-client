@@ -213,16 +213,26 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
         targets: dict[str, str] = {}
         for p in paths:
             for target in await self._expand_rm_path(str(p).lstrip("/"), recursive):
-                targets.setdefault(self._strip_protocol(target), target)
+                # An object and the directory prefix with the same name can both exist.
+                name = self._strip_protocol(target) + ("/" if target.endswith("/") else "")
+                targets.setdefault(name, target)
         if not targets:
             raise FileNotFoundError(path)
 
-        # Removing a directory also removes everything under it.
         if recursive:
+            # Removing a directory also removes everything under it.
+            directories = {
+                name
+                for name, target in targets.items()
+                if any(other != name and other.startswith(name.rstrip("/") + "/") for other in targets)
+                and (name.endswith("/") or (await self._info(target))["type"] == "directory")
+            }
+            prefixes = {name.rstrip("/") for name in directories}
             targets = {
                 name: target
                 for name, target in targets.items()
-                if targets.keys().isdisjoint(map(str, PurePosixPath(name).parents))
+                if prefixes.isdisjoint(map(str, PurePosixPath(name).parents))
+                and not (name.endswith("/") and name[:-1] in directories)
             }
 
         return await _run_coros_in_chunks(
