@@ -164,6 +164,7 @@ def test_numpy_memmap_object_read_on_demand(cache_options, tmp_path, monkeypatch
         for file in (url, msc.Path(url)):
             result = msc.numpy.memmap(file, dtype=np.int32)
             assert np.array_equal(result, data)
+            assert result.filename is not None
             assert result.filename != str(tmp_path / name)
             # An object that fits is mapped from the cache.
             if "size" not in cache_options:
