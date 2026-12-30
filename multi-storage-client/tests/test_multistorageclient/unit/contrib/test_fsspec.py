@@ -263,7 +263,7 @@ def test_fsspec_mv_rejects_patterns(posix_fs, path):
     argnames=["source", "destination", "recursive", "remaining"],
     argvalues=[
         ["data/draft[.txt", "data/dest/", False, ["data/d[/1.txt", "data/dest/a.txt", "data/dest/draft[.txt"]],
-        ["msc://data/draft[.txt", "data/b.txt", False, ["data/b.txt", "data/d[/1.txt", "data/dest/a.txt"]],
+        ["msc://data/draft[.txt", "data/dest/", False, ["data/d[/1.txt", "data/dest/a.txt", "data/dest/draft[.txt"]],
         ["data/d[", "data/e", True, ["data/dest/a.txt", "data/draft[.txt", "data/e/1.txt"]],
     ],
 )
