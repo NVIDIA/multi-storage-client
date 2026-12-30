@@ -187,11 +187,15 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
             return [path]
 
         matches = await self._glob(path, detail=True)
-        if not recursive:
-            for name, info in matches.items():
-                if info["type"] == "directory":
+        paths = []
+        for name, info in matches.items():
+            if info["type"] == "directory":
+                if not recursive:
                     raise ValueError(f"'{name}' is a directory. Set recursive=True to delete entire directory.")
-        return list(matches)
+                # Without the trailing slash, an object with the same name as the directory would be removed instead.
+                name = name.rstrip("/") + "/"
+            paths.append(name)
+        return paths
 
     async def _rm(self, path, recursive=False, batch_size=None, **kwargs):
         """
@@ -262,18 +266,24 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
         Moves files or directories.
 
         :param path1: The source path, or a list of them. Glob patterns aren't supported, but a path with glob
-            characters is if it only matches itself.
+            characters is if it only matches itself. If both paths are lists, the sources must be files.
         :param path2: The destination path, or a list of them.
         :param recursive: Whether to recursively move directories.
         :param maxdepth: The maximum directory depth to copy.
         :param kwargs: Additional arguments for move functionality.
 
-        :raises ValueError: If a source path is a glob pattern.
+        :raises ValueError: If a source path is a glob pattern, or a directory in a list paired with a list of
+            destinations.
         """
         # The parent class expands patterns again after copying, so it could delete the copies.
         for p in [path1] if isinstance(path1, (str, os.PathLike)) else path1:
             if has_magic(str(p)) and self.glob(str(p)) != [self._strip_protocol(p)]:
                 raise ValueError(f"Cannot move '{p}' because glob patterns are not supported.")
+        if isinstance(path1, list) and isinstance(path2, list):
+            # Paired lists are copied without being expanded, so a directory would be removed without being copied.
+            for p in path1:
+                if self.isdir(str(p)):
+                    raise ValueError(f"Cannot move directory '{p}' in a list of paths paired with destinations.")
         super().mv(path1, path2, recursive=recursive, maxdepth=maxdepth, **kwargs)
 
     def cp_file(self, path1: str, path2: str, **kwargs: Any):
