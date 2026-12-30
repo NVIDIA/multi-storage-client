@@ -615,8 +615,15 @@ class CacheManager:
         if not os.path.exists(chunk_path):
             return False
 
-        # If no metadata to validate, chunk is valid if it exists
+        # Without a source version, only the cache line size can be validated
         if not source_version:
+            try:
+                stored_cache_line_size = int(_xattr.getxattr(chunk_path, "user.cache_line_size").decode("utf-8"))
+            except (OSError, ValueError):
+                return True
+            if stored_cache_line_size != cache_line_size:
+                self._remove_invalid_chunk(chunk_path)
+                return False
             return True
 
         try:

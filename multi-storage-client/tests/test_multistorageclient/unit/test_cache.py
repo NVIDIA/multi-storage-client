@@ -159,6 +159,37 @@ def test_range_read_handles_eof_in_concurrently_published_whole_file(tmp_path, s
     assert cache.contains(key, source_version="v1")
 
 
+@pytest.mark.parametrize(("old_cache_line_size", "new_cache_line_size"), [("2M", "1M"), ("1M", "2M")])
+def test_range_read_ignores_chunks_cached_with_other_cache_line_size(
+    tmp_path, old_cache_line_size, new_cache_line_size
+):
+    data = bytes(i % 251 for i in range(6 * 1024**2))
+    provider = RangeAwareStorageProvider(data)
+
+    def cache_manager(cache_line_size: str) -> CacheManager:
+        return CacheManager(
+            profile="data",
+            cache_config=CacheConfig(
+                location=str(tmp_path),
+                size="50M",
+                cache_line_size=cache_line_size,
+                check_source_version=False,
+                eviction_policy=EvictionPolicyConfig(policy="LRU"),
+            ),
+        )
+
+    old_cache = cache_manager(old_cache_line_size)
+    old_offset = old_cache._cache_line_size
+    old_cache.read("data.bin", byte_range=Range(old_offset, 16), storage_provider=provider)
+
+    new_cache = cache_manager(new_cache_line_size)
+    new_offset = new_cache._cache_line_size
+    result = new_cache.read("data.bin", byte_range=Range(new_offset, 16), storage_provider=provider)
+
+    assert result == data[new_offset : new_offset + 16]
+    assert provider.call_count == 2
+
+
 @pytest.mark.parametrize("policy", ["FIFO", "LRU", "MRU", "RANDOM", "NO_EVICTION"])
 def test_update_access_time_only_for_access_based_eviction(tmpdir, policy):
     cache_manager = CacheManager(
