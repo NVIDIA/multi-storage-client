@@ -250,14 +250,15 @@ def test_fsspec_rm_object_and_prefix_with_same_name(path):
         assert fs.find("data/") == []
 
 
-def test_fsspec_rm_directory_pattern_with_object_of_same_name():
-    """A pattern matching a directory removes the prefix, not an object with the same name."""
+@pytest.mark.parametrize(argnames=["path", "remaining"], argvalues=[["data/*/", ["data/a"]], ["data/*", []]])
+def test_fsspec_rm_pattern_matching_object_and_prefix_with_same_name(path, remaining):
+    """A pattern removes the prefix it matches, and an object with the same name unless it only matches directories."""
     with tempdatastore.TemporaryAzureBlobStorageContainer() as temp_data_store:
         config.setup_msc_config(config_dict={"profiles": {"data": temp_data_store.profile_config_dict()}})
         fs = msc.async_fs.MultiStorageAsyncFileSystem()
         fs.pipe({"data/a": b"x", "data/a/b": b"y"})
-        fs.rm("data/*/", recursive=True)
-        assert fs.find("data/") == ["data/a"]
+        fs.rm(path, recursive=True)
+        assert fs.find("data/") == remaining
 
 
 def test_fsspec_rm_compares_paths_as_written(posix_fs):
@@ -311,13 +312,18 @@ def test_fsspec_mv_list(posix_fs):
 
 
 @pytest.mark.parametrize(
-    argnames=["path1", "path2"],
-    argvalues=[[["data/src"], ["data/dst"]], [["data/a.txt", "data/src"], ["data/b.txt", "data/dst"]]],
+    argnames=["path1", "path2", "error"],
+    argvalues=[
+        [["data/src"], ["data/dst"], "Cannot move directory"],
+        [["data/a.txt", "data/src"], ["data/b.txt", "data/dst"], "Cannot move directory"],
+        [["data/a.txt", "data/b.txt"], ["data/c.txt"], "differ in length"],
+        [["data/a.txt"], ["data/c.txt", "data/d.txt"], "differ in length"],
+    ],
 )
-def test_fsspec_mv_list_rejects_directory(posix_fs, path1, path2):
-    """mv() rejects a directory in paired lists before changing anything."""
-    files = ["data/a.txt", "data/src/file.txt"]
+def test_fsspec_mv_list_rejects_unpaired_sources(posix_fs, path1, path2, error):
+    """mv() rejects paired lists of different lengths, or with a directory, before changing anything."""
+    files = ["data/a.txt", "data/b.txt", "data/src/file.txt"]
     posix_fs.pipe(dict.fromkeys(files, b"x"))
-    with pytest.raises(ValueError, match="Cannot move directory"):
+    with pytest.raises(ValueError, match=error):
         posix_fs.mv(path1, path2, recursive=True)
     assert posix_fs.find("data/") == files

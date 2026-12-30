@@ -192,8 +192,12 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
             if info["type"] == "directory":
                 if not recursive:
                     raise ValueError(f"'{name}' is a directory. Set recursive=True to delete entire directory.")
-                # Without the trailing slash, an object with the same name as the directory would be removed instead.
-                name = name.rstrip("/") + "/"
+                # A match can be both a directory and an object with the same name. The trailing slash targets the
+                # directory, and the name without it targets the object unless the pattern only matches directories.
+                name = name.rstrip("/")
+                if not path.endswith("/"):
+                    paths.append(name)
+                name += "/"
             paths.append(name)
         return paths
 
@@ -266,21 +270,27 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
         Moves files or directories.
 
         :param path1: The source path, or a list of them. Glob patterns aren't supported, but a path with glob
-            characters is if it only matches itself. If both paths are lists, the sources must be files.
+            characters is if it only matches itself. If both paths are lists, they must have the same length and the
+            sources must be files.
         :param path2: The destination path, or a list of them.
         :param recursive: Whether to recursively move directories.
         :param maxdepth: The maximum directory depth to copy.
         :param kwargs: Additional arguments for move functionality.
 
-        :raises ValueError: If a source path is a glob pattern, or a directory in a list paired with a list of
-            destinations.
+        :raises ValueError: If a source path is a glob pattern, or if lists of sources and destinations differ in
+            length or a source in them is a directory.
         """
         # The parent class expands patterns again after copying, so it could delete the copies.
         for p in [path1] if isinstance(path1, (str, os.PathLike)) else path1:
             if has_magic(str(p)) and self.glob(str(p)) != [self._strip_protocol(p)]:
                 raise ValueError(f"Cannot move '{p}' because glob patterns are not supported.")
         if isinstance(path1, list) and isinstance(path2, list):
-            # Paired lists are copied without being expanded, so a directory would be removed without being copied.
+            # Paired lists are copied without being expanded, so a directory or a source without a destination would be
+            # removed without being copied.
+            if len(path1) != len(path2):
+                raise ValueError(
+                    f"Cannot move {len(path1)} paths to {len(path2)} destinations because the lists differ in length."
+                )
             for p in path1:
                 if self.isdir(str(p)):
                     raise ValueError(f"Cannot move directory '{p}' in a list of paths paired with destinations.")
