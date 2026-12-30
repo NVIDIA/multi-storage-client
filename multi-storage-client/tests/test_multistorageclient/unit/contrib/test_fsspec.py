@@ -250,6 +250,14 @@ def test_fsspec_rm_object_and_prefix_with_same_name(path):
         assert fs.find("data/") == []
 
 
+def test_fsspec_rm_compares_paths_as_written(posix_fs):
+    """Removing a directory with "." only skips paths which start with it, like object keys do."""
+    posix_fs.pipe({"data/a/x": b"x", "data/a/y": b"y"})
+    with patch.object(StorageClient, "delete", autospec=True) as delete:
+        posix_fs.rm(["data/a/./", "data/a/./x", "data/a/y"], recursive=True)
+    assert sorted(call.args[1] for call in delete.call_args_list) == ["a/./", "a/y"]
+
+
 @pytest.mark.parametrize(argnames="path", argvalues=["data/*", ["data/a.txt", "data/*"]])
 def test_fsspec_mv_rejects_patterns(posix_fs, path):
     """mv() rejects patterns before copying anything."""

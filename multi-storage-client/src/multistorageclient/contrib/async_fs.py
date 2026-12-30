@@ -20,7 +20,6 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from glob import has_magic
-from pathlib import PurePosixPath
 from typing import Any
 
 from fsspec.asyn import AsyncFileSystem, _run_coros_in_chunks
@@ -220,21 +219,26 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
             raise FileNotFoundError(path)
 
         if recursive:
-            # Removing a directory also removes everything under it.
+            # Removing a directory also removes everything under it. Paths are compared as written because object keys can
+            # contain "." and "..".
+            parents = {
+                name: [name[:i] for i, character in enumerate(name.rstrip("/")) if character == "/"] for name in targets
+            }
+            candidates = {parent for name in targets for parent in parents[name]}
+            candidates |= {name[:-1] for name in targets if name.endswith("/")}
             directories = {
                 name
                 for name, target in targets.items()
-                if any(other != name and other.startswith(name.rstrip("/") + "/") for other in targets)
+                if name.rstrip("/") in candidates
                 and (name.endswith("/") or (await self._info(target))["type"] == "directory")
             }
-            prefixes = {PurePosixPath(name) for name in directories}
+            prefixes = {name.rstrip("/") for name in directories}
             targets = {
                 name: target
                 for name, target in targets.items()
+                # A path with ".." after the directory can be outside of it.
                 if not any(
-                    # A path with ".." after the directory can be outside of it.
-                    parent in prefixes and ".." not in PurePosixPath(name).relative_to(parent).parts
-                    for parent in PurePosixPath(name).parents
+                    parent in prefixes and ".." not in name[len(parent) :].split("/") for parent in parents[name]
                 )
                 and not (name.endswith("/") and name[:-1] in directories)
             }
@@ -242,7 +246,7 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
         # Paths with ".." go first because they can go through a directory which is also removed.
         groups: tuple[list[str], list[str]] = ([], [])
         for name, target in targets.items():
-            groups[".." not in PurePosixPath(name).parts].append(target)
+            groups[".." not in name.split("/")].append(target)
 
         results = []
         for group in groups:
