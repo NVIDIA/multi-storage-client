@@ -799,14 +799,6 @@ class MetadataProvider(ABC):
         :param path: User-supplied virtual path
         """
 
-    def _has_pending_remove(self, path: str) -> bool:
-        """
-        Returns ``True`` if the path itself was removed but the removal is not committed yet else ``False``.
-
-        :param path: User-supplied virtual path
-        """
-        return False
-
     @abstractmethod
     def commit_updates(self) -> None:
         """

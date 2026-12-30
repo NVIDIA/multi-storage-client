@@ -1255,11 +1255,6 @@ class SingleStorageClient(AbstractStorageClient):
 
                     for obj in self._storage_provider.list_objects(physical_prefix):
                         virtual_path = obj.key[len(physical_base) :].lstrip("/")
-                        if self._metadata_provider.allow_overwrites() and self._metadata_provider._has_pending_remove(
-                            virtual_path
-                        ):
-                            # The scan must not undo an uncommitted delete.
-                            continue
                         self._metadata_provider.add_file(virtual_path, obj)
                 self._metadata_provider.commit_updates()
 

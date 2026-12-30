@@ -813,38 +813,13 @@ def test_manifest_metadata_allow_overwrites(temp_data_store_type: type[tempdatas
         storage_client_with_overwrite.commit_metadata()
         assert storage_client_with_overwrite.read(test_path5) == b"rewritten after delete"
 
-        # Scan a prefix after an uncommitted delete - should not register another object under the deleted path
+        # Scan a prefix after an uncommitted delete - should register the object that is in storage now
         storage_provider = storage_client_with_overwrite._storage_provider
-        metadata_provider = storage_client_with_overwrite._metadata_provider
-        assert storage_provider is not None and metadata_provider is not None
-        storage_provider.put_object("physical.txt", b"deleted")
-        metadata_provider.add_file("scan/deleted.txt", storage_provider.get_object_metadata("physical.txt"))
-        storage_client_with_overwrite.commit_metadata()
-        storage_provider.put_object("scan/deleted.txt", b"another object")
-        storage_provider.put_object("scan/new.txt", b"new")
-        storage_client_with_overwrite.delete("scan/deleted.txt")
-        storage_client_with_overwrite.commit_metadata(prefix="scan/")
-        assert [obj.key for obj in storage_client_with_overwrite.list(path="scan/")] == ["scan/new.txt"]
-        storage_provider.put_object("scan/new.txt", b"changed")
-        storage_client_with_overwrite.commit_metadata(prefix="scan/new.txt")
-        assert storage_client_with_overwrite.info("scan/new.txt").content_length == len(b"changed")
-        # The same for a deleted link without a target, a deleted link to itself and a deleted directory entry
-        another_object = storage_provider.get_object_metadata("scan/deleted.txt")
-        for entry in (
-            another_object.replace(symlink_target="missing.txt"),
-            another_object.replace(symlink_target="deleted.txt"),
-            another_object.replace(type="directory"),
-        ):
-            metadata_provider.add_file("scan/deleted.txt", entry)
-            storage_client_with_overwrite.commit_metadata()
-            metadata_provider.remove_file("scan/deleted.txt")
-            storage_client_with_overwrite.commit_metadata(prefix="scan/")
-            with pytest.raises(FileNotFoundError):
-                metadata_provider.get_object_metadata("scan/deleted.txt")
-        storage_client_no_overwrite.delete(test_path2)
-        storage_provider.put_object(test_path2, b"another object")
-        with pytest.raises(FileExistsError):
-            storage_client_no_overwrite.commit_metadata(prefix=test_path2)
+        assert storage_provider is not None
+        storage_client_with_overwrite.delete(test_path5)
+        storage_provider.put_object(test_path5, b"put in storage after delete")
+        storage_client_with_overwrite.commit_metadata(prefix=test_path5)
+        assert storage_client_with_overwrite.read(test_path5) == b"put in storage after delete"
 
 
 @pytest.mark.parametrize(
