@@ -30,6 +30,11 @@ from .utils import _decode_buffer, _ensure_bytes
 logger = logging.getLogger(__name__)
 
 
+def _escape_key(key: str) -> str:
+    # wcmatch also treats a backslash as special. Two in brackets match one literal backslash in both glob and wcmatch.
+    return escape(key).replace("\\", r"[\\]")
+
+
 class StatResult:
     """
     A stat-like result object that mimics os.stat_result for remote storage paths.
@@ -711,9 +716,9 @@ class MultiStoragePath:
         if self._storage_client.is_default_profile():
             return [MultiStoragePath(str(p)) for p in Path(self._internal_path).glob(pattern)]
         if self._is_reference:
-            key_pattern = posixpath.join(escape(self._key), pattern)
+            key_pattern = posixpath.join(_escape_key(self._key), pattern)
         else:
-            key_pattern = str(self._internal_path / pattern)
+            key_pattern = str(PurePosixPath(_escape_key(self._key)) / pattern)
         return [self._with_key(key) for key in self._storage_client.glob(key_pattern)]
 
     def rglob(self, pattern):
