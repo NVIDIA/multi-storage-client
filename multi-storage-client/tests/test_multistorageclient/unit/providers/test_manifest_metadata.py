@@ -807,6 +807,20 @@ def test_manifest_metadata_allow_overwrites(temp_data_store_type: type[tempdatas
         storage_client_with_overwrite.commit_metadata()
         assert storage_client_with_overwrite.read(test_path5) == b"source file"
 
+        # Write again after an uncommitted delete - should keep the new file
+        storage_client_with_overwrite.delete(test_path5)
+        storage_client_with_overwrite.write(test_path5, b"rewritten after delete")
+        storage_client_with_overwrite.commit_metadata()
+        assert storage_client_with_overwrite.read(test_path5) == b"rewritten after delete"
+
+        # Scan a prefix after an uncommitted delete - should register the object that is in storage now
+        storage_provider = storage_client_with_overwrite._storage_provider
+        assert storage_provider is not None
+        storage_client_with_overwrite.delete(test_path5)
+        storage_provider.put_object(test_path5, b"put in storage after delete")
+        storage_client_with_overwrite.commit_metadata(prefix=test_path5)
+        assert storage_client_with_overwrite.read(test_path5) == b"put in storage after delete"
+
 
 @pytest.mark.parametrize(
     argnames=["temp_data_store_type"],
