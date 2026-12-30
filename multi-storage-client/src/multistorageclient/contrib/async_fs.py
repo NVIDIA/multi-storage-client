@@ -227,25 +227,38 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
                 if any(other != name and other.startswith(name.rstrip("/") + "/") for other in targets)
                 and (name.endswith("/") or (await self._info(target))["type"] == "directory")
             }
-            prefixes = {name.rstrip("/") for name in directories}
+            prefixes = {PurePosixPath(name) for name in directories}
             targets = {
                 name: target
                 for name, target in targets.items()
-                if prefixes.isdisjoint(map(str, PurePosixPath(name).parents))
+                if not any(
+                    # A path with ".." after the directory can be outside of it.
+                    parent in prefixes and ".." not in PurePosixPath(name).relative_to(parent).parts
+                    for parent in PurePosixPath(name).parents
+                )
                 and not (name.endswith("/") and name[:-1] in directories)
             }
 
-        return await _run_coros_in_chunks(
-            [self._rm_file(target, recursive=recursive, **kwargs) for target in targets.values()],
-            batch_size=batch_size or self.batch_size,
-            nofiles=True,
-        )
+        # Paths with ".." go first because they can go through a directory which is also removed.
+        groups: tuple[list[str], list[str]] = ([], [])
+        for name, target in targets.items():
+            groups[".." not in PurePosixPath(name).parts].append(target)
+
+        results = []
+        for group in groups:
+            results += await _run_coros_in_chunks(
+                [self._rm_file(target, recursive=recursive, **kwargs) for target in group],
+                batch_size=batch_size or self.batch_size,
+                nofiles=True,
+            )
+        return results
 
     def mv(self, path1, path2, recursive=False, maxdepth=None, **kwargs):
         """
         Moves files or directories.
 
-        :param path1: The source path, or a list of them. Glob patterns aren't supported.
+        :param path1: The source path, or a list of them. Glob patterns aren't supported, but a path with glob
+            characters is if it only matches itself.
         :param path2: The destination path, or a list of them.
         :param recursive: Whether to recursively move directories.
         :param maxdepth: The maximum directory depth to copy.
@@ -254,8 +267,9 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
         :raises ValueError: If a source path is a glob pattern.
         """
         # The parent class expands patterns again after copying, so it could delete the copies.
-        if any(has_magic(str(p)) for p in ([path1] if isinstance(path1, (str, os.PathLike)) else path1)):
-            raise ValueError(f"Cannot move '{path1}' because glob patterns are not supported.")
+        for p in [path1] if isinstance(path1, (str, os.PathLike)) else path1:
+            if has_magic(str(p)) and self.glob(str(p)) != [self._strip_protocol(p)]:
+                raise ValueError(f"Cannot move '{p}' because glob patterns are not supported.")
         super().mv(path1, path2, recursive=recursive, maxdepth=maxdepth, **kwargs)
 
     def cp_file(self, path1: str, path2: str, **kwargs: Any):

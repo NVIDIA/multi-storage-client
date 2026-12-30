@@ -189,6 +189,22 @@ def test_fsspec_rm_prefers_literal_path_over_pattern(posix_fs):
     assert posix_fs.find("data/") == ["data/a1.txt"]
 
 
+@pytest.mark.parametrize(argnames="batch_size", argvalues=[None, 1])
+@pytest.mark.parametrize(
+    argnames=["path", "remaining"],
+    argvalues=[
+        [["data/d", "data/d/../a.txt"], ["data/b.txt"]],
+        [["data/d", "data/d/../d/1.txt"], ["data/a.txt", "data/b.txt"]],
+        [["data/d/../d", "data/d/../d/1.txt"], ["data/a.txt", "data/b.txt"]],
+    ],
+)
+def test_fsspec_rm_path_through_removed_directory(posix_fs, path, remaining, batch_size):
+    """rm() removes a path which goes through a directory that's also removed."""
+    posix_fs.pipe({f"data/{name}": b"x" for name in ["a.txt", "b.txt", "d/1.txt", "d/2.txt"]})
+    posix_fs.rm(path, recursive=True, batch_size=batch_size)
+    assert posix_fs.find("data/") == remaining
+
+
 def test_fsspec_rm_deletes_directory_with_one_call(posix_fs):
     """A directory is removed with one recursive delete, not file by file."""
     posix_fs.pipe({"data/d/1.txt": b"x", "data/d/2.txt": b"x"})
@@ -219,6 +235,31 @@ def test_fsspec_mv_rejects_patterns(posix_fs, path):
     with pytest.raises(ValueError, match="glob patterns are not supported"):
         posix_fs.mv(path, "data/new/", recursive=True)
     assert posix_fs.find("data/") == ["data/a.txt"]
+
+
+@pytest.mark.parametrize(
+    argnames=["source", "destination", "recursive", "remaining"],
+    argvalues=[
+        ["data/draft[.txt", "data/dest/", False, ["data/d[/1.txt", "data/dest/a.txt", "data/dest/draft[.txt"]],
+        ["msc://data/draft[.txt", "data/b.txt", False, ["data/b.txt", "data/d[/1.txt", "data/dest/a.txt"]],
+        ["data/d[", "data/e", True, ["data/dest/a.txt", "data/draft[.txt", "data/e/1.txt"]],
+    ],
+)
+def test_fsspec_mv_literal_path_with_glob_characters(posix_fs, source, destination, recursive, remaining):
+    """mv() moves a path with glob characters if it only matches itself."""
+    posix_fs.pipe({f"data/{name}": b"x" for name in ["draft[.txt", "d[/1.txt", "dest/a.txt"]})
+    posix_fs.mv(source, destination, recursive=recursive)
+    assert posix_fs.find("data/") == remaining
+
+
+@pytest.mark.parametrize(argnames="other", argvalues=["data/a1.txt", "data/b.txt"])
+def test_fsspec_mv_rejects_literal_path_matching_other_files(posix_fs, other):
+    """mv() rejects an existing path if it's also a pattern which doesn't match itself."""
+    files = sorted(["data/a[1].txt", other])
+    posix_fs.pipe(dict.fromkeys(files, b"x"))
+    with pytest.raises(ValueError, match="glob patterns are not supported"):
+        posix_fs.mv("data/a[1].txt", "data/dest/")
+    assert posix_fs.find("data/") == files
 
 
 def test_fsspec_mv_list(posix_fs):
