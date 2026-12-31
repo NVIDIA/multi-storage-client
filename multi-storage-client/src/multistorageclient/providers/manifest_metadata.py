@@ -564,6 +564,7 @@ class ManifestMetadataProvider(MetadataProvider):
         # When a file is overwritten, the manifest points to the new version of the file at the same location
         # without maintaining history of previous versions.
         self._pending_adds[path] = manifest_metadata
+        self._pending_removes.discard(path)
 
     def remove_file(self, path: str) -> None:
         if not self.is_writable():

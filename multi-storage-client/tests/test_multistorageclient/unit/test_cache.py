@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import errno
 import os
 import shutil
 import stat
@@ -42,13 +43,13 @@ from test_multistorageclient.unit.utils import tempdatastore
 from test_multistorageclient.unit.utils.tempdatastore import create_test_data
 
 
-def _cache_manager(tmpdir) -> CacheManager:
+def _cache_manager(tmpdir, cache_line_size="1M") -> CacheManager:
     return CacheManager(
         profile="data",
         cache_config=CacheConfig(
             location=str(tmpdir),
             size="10M",
-            cache_line_size="1M",
+            cache_line_size=cache_line_size,
             check_source_version=False,
             eviction_policy=EvictionPolicyConfig(policy="LRU"),
         ),
@@ -160,34 +161,126 @@ def test_range_read_handles_eof_in_concurrently_published_whole_file(tmp_path, s
 
 
 @pytest.mark.parametrize(("old_cache_line_size", "new_cache_line_size"), [("2M", "1M"), ("1M", "2M")])
+@pytest.mark.parametrize("unsupported_xattrs", [False, True])
 def test_range_read_ignores_chunks_cached_with_other_cache_line_size(
-    tmp_path, old_cache_line_size, new_cache_line_size
+    tmp_path, monkeypatch, old_cache_line_size, new_cache_line_size, unsupported_xattrs
 ):
-    data = bytes(i % 251 for i in range(6 * 1024**2))
+    if unsupported_xattrs:
+
+        def no_xattrs(*args, **kwargs):
+            raise OSError(errno.ENOTSUP, "xattrs unavailable")
+
+        monkeypatch.setattr(_xattr, "getxattr", no_xattrs)
+        monkeypatch.setattr(xattr, "setxattr", no_xattrs)
+
+    data = bytes(range(251)) * (6 * 1024**2 // 251 + 1)
     provider = RangeAwareStorageProvider(data)
-
-    def cache_manager(cache_line_size: str) -> CacheManager:
-        return CacheManager(
-            profile="data",
-            cache_config=CacheConfig(
-                location=str(tmp_path),
-                size="50M",
-                cache_line_size=cache_line_size,
-                check_source_version=False,
-                eviction_policy=EvictionPolicyConfig(policy="LRU"),
-            ),
-        )
-
-    old_cache = cache_manager(old_cache_line_size)
+    old_cache = _cache_manager(tmp_path, old_cache_line_size)
     old_offset = old_cache._cache_line_size
-    old_cache.read("data.bin", byte_range=Range(old_offset, 16), storage_provider=provider)
+    assert (
+        old_cache.read("data.bin", byte_range=Range(old_offset, 16), storage_provider=provider)
+        == data[old_offset : old_offset + 16]
+    )
 
-    new_cache = cache_manager(new_cache_line_size)
+    new_cache = _cache_manager(tmp_path, new_cache_line_size)
     new_offset = new_cache._cache_line_size
-    result = new_cache.read("data.bin", byte_range=Range(new_offset, 16), storage_provider=provider)
-
-    assert result == data[new_offset : new_offset + 16]
+    assert data[old_offset : old_offset + 16] != data[new_offset : new_offset + 16]
+    for cache, offset in [(new_cache, new_offset), (new_cache, new_offset), (old_cache, old_offset)]:
+        assert (
+            cache.read("data.bin", byte_range=Range(offset, 16), storage_provider=provider)
+            == data[offset : offset + 16]
+        )
     assert provider.call_count == 2
+
+
+def test_cache_line_size_concurrent_reads(tmp_path):
+    data = bytes(range(251)) * (6 * 1024**2 // 251 + 1)
+    provider = RangeAwareStorageProvider(data)
+    large = _cache_manager(tmp_path, "2M")
+    small = _cache_manager(tmp_path, "1M")
+    large_offset = large._cache_line_size
+    small_offset = small._cache_line_size
+    assert (
+        large.read("data.bin", byte_range=Range(large_offset, 16), storage_provider=provider)
+        == data[large_offset : large_offset + 16]
+    )
+    validated = threading.Event()
+    resume = threading.Event()
+    assemble = large._assemble_result_from_chunks
+
+    def pause_before_open(*args, **kwargs):
+        validated.set()
+        assert resume.wait(timeout=5)
+        return assemble(*args, **kwargs)
+
+    with (
+        patch.object(large, "_assemble_result_from_chunks", side_effect=pause_before_open),
+        ThreadPoolExecutor(max_workers=1) as executor,
+    ):
+        pending = executor.submit(large.read, "data.bin", byte_range=Range(large_offset, 16), storage_provider=provider)
+        try:
+            assert validated.wait(timeout=5)
+            assert (
+                small.read("data.bin", byte_range=Range(small_offset, 16), storage_provider=provider)
+                == data[small_offset : small_offset + 16]
+            )
+        finally:
+            resume.set()
+        assert pending.result(timeout=5) == data[large_offset : large_offset + 16]
+    assert provider.call_count == 2
+
+
+def test_cache_line_size_legacy_chunk_is_a_miss(tmp_path):
+    data = bytes(range(251)) * (6 * 1024**2 // 251 + 1)
+    cache = _cache_manager(tmp_path, "1M")
+    provider = RangeAwareStorageProvider(data)
+    legacy = tmp_path / "data" / ".data.bin#chunk1"
+    legacy.write_bytes(data[2 * 1024**2 : 4 * 1024**2])
+    offset = 1024**2
+    for _ in range(2):
+        assert (
+            cache.read("data.bin", byte_range=Range(offset, 16), storage_provider=provider)
+            == data[offset : offset + 16]
+        )
+    assert provider.call_count == 1
+    assert (legacy.parent / ".data.bin#chunk-1048576-1").exists()
+    assert legacy.exists()
+
+
+@pytest.mark.parametrize("unsupported_xattrs", [False, True])
+def test_cache_line_size_chunk_zero_promotion(tmp_path, monkeypatch, unsupported_xattrs):
+    if unsupported_xattrs:
+
+        def no_xattrs(*args, **kwargs):
+            raise OSError(errno.ENOTSUP, "xattrs unavailable")
+
+        monkeypatch.setattr(_xattr, "getxattr", no_xattrs)
+        monkeypatch.setattr(xattr, "setxattr", no_xattrs)
+    data = (bytes(range(251)) * (2 * 1024**2 // 251))[: 1536 * 1024]
+    provider = RangeAwareStorageProvider(data)
+    small = _cache_manager(tmp_path, "1M")
+    large = _cache_manager(tmp_path, "2M")
+    assert small.read("data.bin", byte_range=Range(0, 16), storage_provider=provider) == data[:16]
+    assert not (tmp_path / "data" / "data.bin").exists()
+    assert large.read("data.bin", byte_range=Range(0, 16), storage_provider=provider) == data[:16]
+    assert (tmp_path / "data" / "data.bin").read_bytes() == data
+    offset = 1280 * 1024
+    assert small.read("data.bin", byte_range=Range(offset, 16), storage_provider=provider) == data[offset : offset + 16]
+    assert provider.call_count == 2
+
+
+def test_cache_line_size_normalized_key(tmp_path):
+    data = bytes(range(251)) * (3 * 1024**2 // 251 + 1)
+    provider = RangeAwareStorageProvider(data)
+    first = _cache_manager(tmp_path, "1M")
+    equivalent = _cache_manager(tmp_path, "1.0M")
+    offset = 1024**2
+    for cache in (first, equivalent):
+        assert (
+            cache.read("data.bin", byte_range=Range(offset, 16), storage_provider=provider)
+            == data[offset : offset + 16]
+        )
+    assert provider.call_count == 1
 
 
 @pytest.mark.parametrize("policy", ["FIFO", "LRU", "MRU", "RANDOM", "NO_EVICTION"])
@@ -620,7 +713,7 @@ def test_partial_chunk_publish_is_atomic_without_source_version(tmpdir, monkeypa
         if dst == chunk_path:
             assert os.path.exists(src), "Temporary chunk should exist before publication"
             assert not os.path.exists(dst), "Chunk should remain invisible until replace completes"
-            assert os.path.exists(os.path.join(os.path.dirname(cache_path), ".concurrent.bin#chunk0.lock"))
+            assert os.path.exists(os.path.join(os.path.dirname(cache_path), "..concurrent.bin#chunk-1048576-0.lock"))
             replace_started.set()
             assert allow_replace.wait(timeout=5), "Timed out waiting to complete atomic replace"
         original_replace(src, dst)
@@ -1599,7 +1692,7 @@ def test_concurrent_chunk_creation_with_locking():
         base_name = os.path.basename(file_path)
 
         # Check that chunk 0 exists (since we read from offset 0)
-        chunk0_path = os.path.join(file_dir, f".{base_name}#chunk0")
+        chunk0_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-0")
         assert os.path.exists(chunk0_path), "Chunk 0 should exist after range read"
 
         # Check that the chunk file is valid (not corrupted)
@@ -1614,7 +1707,7 @@ def test_concurrent_chunk_creation_with_locking():
 
         # Verify only one chunk0 exists (no duplicates from race conditions)
         chunk_files = [
-            f for f in os.listdir(file_dir) if f.startswith(f".{base_name}#chunk0") and not f.endswith(".lock")
+            f for f in os.listdir(file_dir) if f.startswith(f".{base_name}#chunk-1048576-0") and not f.endswith(".lock")
         ]
         assert len(chunk_files) == 1, f"Expected 1 chunk0 file, found {len(chunk_files)}"
 

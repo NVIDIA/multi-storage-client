@@ -62,7 +62,7 @@ MSC supports partial file caching, which allows efficient caching of large files
 
 **Configuration:**
 
-The ``cache_line_size`` parameter controls the size of each chunk. This should be set based on your typical access patterns:
+The ``cache_line_size`` parameter controls the size of each chunk. Partial chunks are cached separately for each size, and old-format chunks are refetched on demand after upgrading. Complete cached files can still be reused across sizes. This parameter should be set based on your typical access patterns:
 
 .. code-block:: yaml
    :caption: Example configuration for partial file caching.
