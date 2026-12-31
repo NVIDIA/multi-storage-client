@@ -15,7 +15,8 @@
 
 import configparser
 
-from multistorageclient.rclone import _parse_from_config_parser
+from multistorageclient import rclone
+from multistorageclient.rclone import _parse_from_config_parser, read_rclone_config
 
 
 def test_parse_from_config_parser_empty():
@@ -97,3 +98,34 @@ def test_parse_from_config_parser_multiple_profiles():
     s3_options = s3_profile["storage_provider"]["options"]
     assert s3_options["region_name"] == "us-east-2"
     assert "base_path" in s3_options
+
+
+def test_read_rclone_config_keeps_percent_signs(tmp_path, monkeypatch):
+    connection = "BlobEndpoint=https://account.blob.core.windows.net/;SharedAccessSignature=sig=AbC%2BdEf%3D"
+    secret_key = "abc%%def%(user)s"
+    rclone_config_path = tmp_path / "rclone" / "rclone.conf"
+    rclone_config_path.parent.mkdir()
+    rclone_config_path.write_text(
+        "[azure-sas]\n"
+        "type = azureblob\n"
+        f"connection = {connection}\n"
+        "\n"
+        "[s3-percent]\n"
+        "type = s3\n"
+        "access_key_id = test-access\n"
+        f"secret_access_key = {secret_key}\n"
+    )
+    monkeypatch.setattr(rclone, "find_executable_path", lambda _: None)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+
+    read_rclone_config.cache_clear()
+    try:
+        config, config_path = read_rclone_config()
+    finally:
+        read_rclone_config.cache_clear()
+
+    assert config_path == str(rclone_config_path)
+    assert config is not None
+    profiles = config["profiles"]
+    assert profiles["azure-sas"]["credentials_provider"]["options"]["connection"] == connection
+    assert profiles["s3-percent"]["credentials_provider"]["options"]["secret_key"] == secret_key

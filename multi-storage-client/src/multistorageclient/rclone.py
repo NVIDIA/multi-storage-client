@@ -299,7 +299,7 @@ def read_rclone_config() -> tuple[dict[str, Any] | None, str | None]:
     if config_path is None:
         return None, config_path
 
-    config = configparser.ConfigParser()
+    config = configparser.ConfigParser(interpolation=None)
     config.read(config_path)
 
     return _parse_from_config_parser(config), os.path.abspath(config_path)
