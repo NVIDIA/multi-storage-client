@@ -14,7 +14,7 @@
 # limitations under the License.
 
 import mimetypes
-from typing import IO
+from typing import IO, Any
 
 from ..types import StreamingObjectWriter, StreamingWriterOptions
 from .s3 import S3StorageProvider
@@ -147,3 +147,6 @@ class S8KStorageProvider(S3StorageProvider):
 
         # Delegate to parent with inferred or explicit content_type
         return super()._upload_file(remote_path, f, attributes, content_type)
+
+    def _create_if_absent_args(self) -> dict[str, Any] | None:
+        return None  # SwiftStack is not known to enforce If-None-Match.

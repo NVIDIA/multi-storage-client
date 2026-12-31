@@ -387,6 +387,9 @@ class GoogleStorageProvider(BaseStorageProvider):
                 f"Failed to {operation} object(s) at {bucket}/{key}. error_type: {type(error).__name__}, {error_details}"
             ) from error
 
+    def _create_if_absent_args(self) -> dict[str, Any] | None:
+        return {"if_match": "0"}  # ifGenerationMatch=0
+
     def _put_object(
         self,
         path: str,

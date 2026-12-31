@@ -578,6 +578,8 @@ class S3StorageProvider(BaseStorageProvider):
                 raise PreconditionFailedError(
                     f"ETag mismatch for {operation} operation on {bucket}/{key}. {error_info}"
                 ) from error
+            elif status_code == 409 and error_code == "ConditionalRequestConflict":
+                raise RetryableError(f"Concurrent conditional {operation} on {bucket}/{key}. {error_info}") from error
             elif status_code == 429:
                 raise RetryableError(
                     f"Too many request to {operation} object(s) at {bucket}/{key}. {error_info}"
@@ -635,6 +637,9 @@ class S3StorageProvider(BaseStorageProvider):
             raise RuntimeError(
                 f"Failed to {operation} object(s) at {bucket}/{key}, error type: {type(error).__name__}, error: {error}"
             ) from error
+
+    def _create_if_absent_args(self) -> dict[str, Any] | None:
+        return {"if_none_match": "*"}
 
     def _put_object(
         self,

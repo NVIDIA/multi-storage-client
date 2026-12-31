@@ -197,6 +197,9 @@ class OracleStorageProvider(BaseStorageProvider):
                 f"Failed to {operation} object(s) at {bucket}/{key}, error type: {type(error).__name__}, error: {error}"
             ) from error
 
+    def _create_if_absent_args(self) -> dict[str, Any] | None:
+        return {"if_none_match": "*"}
+
     def _put_object(
         self,
         path: str,
