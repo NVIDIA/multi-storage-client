@@ -725,3 +725,24 @@ def test_ls_command_with_include_exclude_patterns(run_cli):
         stdout, _ = run_cli("ls", "--recursive", "--include", "*.txt", os.path.join(test_dir, "file1.txt"))
         assert "file1.txt" in stdout
         assert "file2.txt" not in stdout
+
+
+def test_ls_command_matches_patterns_relative_to_listed_path(run_cli):
+    with tempfile.TemporaryDirectory() as test_dir:
+        for name in ["images/a.jpg", "images/b.png", "temp/c.jpg", "top.jpg"]:
+            file_path = Path(test_dir) / "data" / name
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            file_path.write_text(name)
+        data_dir = os.path.join(test_dir, "data")
+
+        stdout, _ = run_cli("ls", "--recursive", "--include", "images/*.jpg", data_dir)
+        assert "images/a.jpg" in stdout
+        assert "images/b.png" not in stdout
+        assert "temp/c.jpg" not in stdout
+        assert "top.jpg" not in stdout
+
+        stdout, _ = run_cli("ls", "--recursive", "--include", "images/*.jpg", "--exclude", "temp/*", data_dir)
+        assert "images/a.jpg" in stdout
+        assert "images/b.png" in stdout
+        assert "temp/c.jpg" not in stdout
+        assert "top.jpg" in stdout

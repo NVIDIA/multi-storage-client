@@ -21,6 +21,7 @@ from prettytable import PrettyTable
 
 import multistorageclient as msc
 from multistorageclient.types import AWARE_DATETIME_MIN, ObjectMetadata, PatternList, PatternType
+from multistorageclient.utils import PatternMatcher
 
 from .action import Action
 from .utils import OrderedPatternAction
@@ -209,9 +210,9 @@ class LsAction(Action):
 
             client, path = msc.resolve_storage_client(args.path)
 
-            # Create ordered pattern list if patterns are provided
-            ordered_patterns = getattr(args, "ordered_patterns", [])
-            patterns: PatternList | None = ordered_patterns if ordered_patterns else None
+            # Match patterns against names relative to the listed path, as msc sync does.
+            ordered_patterns: PatternList = getattr(args, "ordered_patterns", [])
+            pattern_matcher = PatternMatcher(ordered_patterns) if ordered_patterns else None
 
             # Use client.list with proper parameters
             results_iter = client.list(
@@ -221,7 +222,6 @@ class LsAction(Action):
                 include_directories=not args.recursive,
                 attribute_filter_expression=args.attribute_filter_expression,
                 show_attributes=args.show_attributes,
-                patterns=patterns,
             )
 
             # Collect results
@@ -229,6 +229,10 @@ class LsAction(Action):
             count = 0
             total_size = 0
             for obj_metadata in results_iter:
+                if pattern_matcher and not pattern_matcher.should_include_file(
+                    self._remove_path_prefix(path, obj_metadata)
+                ):
+                    continue
                 row = self._format_listing(path, obj_metadata, args.human_readable, args.show_attributes)
                 table_data.append(row)
                 count += 1
