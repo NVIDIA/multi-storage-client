@@ -312,3 +312,19 @@ def test_list_objects_resumes_within_directory(tmp_path, start_after, end_at, ex
     keys = [obj.key for obj in provider.list_objects(path="", start_after=start_after, end_at=end_at)]
 
     assert keys == expected
+
+
+@pytest.mark.parametrize(
+    ("directory", "sibling"),
+    [("run[1]", "run1"), ("run?", "runs"), ("run*", "runs")],
+)
+def test_glob_treats_base_path_literally(tmp_path, directory, sibling):
+    for name, key in ((directory, "a.txt"), (sibling, "other.txt")):
+        (tmp_path / name).mkdir()
+        PosixFileStorageProvider(base_path=str(tmp_path / name)).put_object(key, b"", attributes={"split": "train"})
+
+    provider = PosixFileStorageProvider(base_path=str(tmp_path / directory))
+
+    assert provider.glob("*.txt") == ["a.txt"]
+    assert provider.glob("**/*.txt") == ["a.txt"]
+    assert provider.glob("*.txt", 'split = "train"') == ["a.txt"]
