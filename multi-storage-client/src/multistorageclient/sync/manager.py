@@ -26,11 +26,13 @@ import tempfile
 import threading
 import time
 from collections.abc import Sequence
+from contextlib import ExitStack
+from itertools import islice
 from multiprocessing.queues import Queue as MultiprocessingQueue
 from typing import TYPE_CHECKING, assert_never, cast
 
 from ..constants import DEFAULT_SYNC_BATCH_SIZE
-from ..types import DryrunResult, ExecutionMode, SymlinkHandling, SyncError, SyncResult
+from ..types import DryrunResult, ExecutionMode, ObjectMetadata, SymlinkHandling, SyncError, SyncResult
 from ..utils import NullStorageClient, PatternMatcher, calculate_worker_processes_and_threads
 from .logging import redirect_sync_logging, worker_logging
 from .monitors import ErrorMonitorThread, ResultMonitorThread
@@ -114,6 +116,7 @@ class SyncManager:
         batch_size: int = DEFAULT_SYNC_BATCH_SIZE,
         dryrun: bool = False,
         dryrun_output_path: str | None = None,
+        fail_fast: bool = False,
     ) -> SyncResult:
         """
         Synchronize objects from source to target storage location.
@@ -157,6 +160,7 @@ class SyncManager:
             The returned SyncResult will include a :py:class:`DryrunResult` with paths to JSONL files.
         :param dryrun_output_path: Directory to write dryrun JSONL files into. If ``None``, a temporary
             directory is created automatically. Ignored when ``dryrun`` is ``False``.
+        :param fail_fast: Raise recoverable POSIX source listing errors. Always enabled for ``delete_unmatched_files``.
         :raises SyncError: If errors occur during sync operations. Exception message contains details of all errors encountered.
             The sync operation will stop on the first error (fail-fast) and report all errors collected up to that point.
             The SyncError includes a partial SyncResult showing what was accomplished before the error occurred.
@@ -172,6 +176,7 @@ class SyncManager:
                 ignore_hidden=ignore_hidden,
                 batch_size=batch_size,
                 output_path=dryrun_output_path,
+                fail_fast=fail_fast,
             )
 
         sync_start_time = time.time()
@@ -252,8 +257,32 @@ class SyncManager:
         error_monitor_thread = None
         processes = []
         temp_dir = None
-        with progress, redirect_sync_logging(enabled=progress._interactive):
+        with progress, redirect_sync_logging(enabled=progress._interactive), ExitStack() as sync_files:
             try:
+                # Save a direct reference to the target client's metadata provider BEFORE the worker
+                # installs the QueueBackedMetadataProvider proxy.  The monitor uses this
+                # direct reference to replay add_file/remove_file, bypassing the proxy
+                # and avoiding feedback loops.
+                target_metadata_provider = getattr(self.target_client, "_metadata_provider", None)
+
+                result_monitor_thread = ResultMonitorThread(
+                    self.target_client,
+                    self.target_path,
+                    progress,
+                    result_queue,
+                    metadata_provider=target_metadata_provider,
+                    shutdown_event=shutdown_event,
+                )
+
+                posix_deletions = None
+                if delete_unmatched_files and target_is_posix and not isinstance(self.source_client, NullStorageClient):
+                    posix_deletions = sync_files.enter_context(tempfile.TemporaryFile())
+
+                def delete_posix_batch(batch: list[ObjectMetadata]) -> None:
+                    self.target_client.delete_many([entry.key for entry in batch])
+                    for entry in batch:
+                        result_monitor_thread.record_delete(entry)
+
                 # Start the producer thread to compare source and target file listings and queue sync operations.
                 producer_thread = ProducerThread(
                     self.source_client,
@@ -271,23 +300,12 @@ class SyncManager:
                     source_files,
                     ignore_hidden,
                     batch_size,
+                    fail_fast=fail_fast,
+                    posix_deletions=posix_deletions,
+                    delete_posix_batch=delete_posix_batch,
                 )
                 producer_thread.start()
 
-                # Save a direct reference to the target client's metadata provider BEFORE the worker
-                # installs the QueueBackedMetadataProvider proxy.  The monitor uses this
-                # direct reference to replay add_file/remove_file, bypassing the proxy
-                # and avoiding feedback loops.
-                target_metadata_provider = getattr(self.target_client, "_metadata_provider", None)
-
-                result_monitor_thread = ResultMonitorThread(
-                    self.target_client,
-                    self.target_path,
-                    progress,
-                    result_queue,
-                    metadata_provider=target_metadata_provider,
-                    shutdown_event=shutdown_event,
-                )
                 result_monitor_thread.start()
 
                 # Start the error monitor thread to monitor and handle errors from worker threads
@@ -414,6 +432,20 @@ class SyncManager:
                 error_queue.put(None)
                 error_monitor_thread.join()
 
+                cleanup_error = None
+                if producer_thread.copies_before_cleanup and not producer_thread.error and not shutdown_event.is_set():
+                    completed = result_monitor_thread.total_files_added
+                    expected = producer_thread.copies_before_cleanup
+                    if completed < expected:
+                        cleanup_error = f"Only {completed} of {expected} POSIX copies completed before target cleanup."
+                    else:
+                        try:
+                            pending = producer_thread.posix_cleanup()
+                            while batch := list(islice(pending, batch_size)):
+                                delete_posix_batch(batch)
+                        except Exception as e:
+                            cleanup_error = f"POSIX target cleanup failed: {e}"
+
                 # Commit the metadata to the target storage client (if commit_metadata is True).
                 if commit_metadata:
                     if target_metadata_provider is not None:
@@ -423,6 +455,9 @@ class SyncManager:
 
                 # Collect all errors from various sources
                 error_messages = []
+
+                if cleanup_error:
+                    error_messages.append(cleanup_error)
 
                 if producer_thread.error:
                     error_messages.append(f"Producer thread error: {producer_thread.error}")
@@ -504,6 +539,7 @@ class SyncManager:
         ignore_hidden: bool = True,
         batch_size: int = DEFAULT_SYNC_BATCH_SIZE,
         output_path: str | None = None,
+        fail_fast: bool = False,
     ) -> SyncResult:
         """Dryrun variant: enumerate and compare only, stream results to JSONL files on disk."""
         sync_start_time = time.time()
@@ -534,6 +570,7 @@ class SyncManager:
             source_files,
             ignore_hidden,
             batch_size,
+            fail_fast=fail_fast,
         )
         producer_thread.start()
 

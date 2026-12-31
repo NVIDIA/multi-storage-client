@@ -999,6 +999,7 @@ class SingleStorageClient(AbstractStorageClient):
         end_at: str | None,
         include_url_prefix: bool,
         pattern_matcher: PatternMatcher | None,
+        fail_fast: bool = False,
     ) -> tuple[ObjectMetadata | None, str | None]:
         """
         Resolve whether ``path`` should be handled as a single-file listing result.
@@ -1008,6 +1009,7 @@ class SingleStorageClient(AbstractStorageClient):
         :param end_at: Inclusive upper bound for file key filtering.
         :param include_url_prefix: Whether to prefix returned keys with ``msc://profile``.
         :param pattern_matcher: Optional include/exclude matcher for file keys.
+        :param fail_fast: Raise if a file disappears while resolving its metadata.
         :return: A tuple of ``(single_file, normalized_path)``. Returns file metadata and
                  the original path when ``path`` resolves to a file that passes filters;
                  returns ``(None, normalized_directory_path)`` when the caller should
@@ -1038,7 +1040,8 @@ class SingleStorageClient(AbstractStorageClient):
                     object_metadata = self._with_url_prefix(object_metadata)
                 return object_metadata, path
             except FileNotFoundError:
-                pass
+                if fail_fast:
+                    raise
         if self._config.read_only and path.endswith("/"):
             return None, path
         return None, path.rstrip("/") + "/"
@@ -1296,6 +1299,7 @@ class SingleStorageClient(AbstractStorageClient):
         dryrun: bool = False,
         dryrun_output_path: str | None = None,
         symlink_handling: SymlinkHandling = SymlinkHandling.FOLLOW,
+        fail_fast: bool = False,
     ) -> SyncResult:
         """
         Syncs files from the source storage client to "path/".
@@ -1304,6 +1308,7 @@ class SingleStorageClient(AbstractStorageClient):
         :param source_path: The logical path to sync from.
         :param target_path: The logical path to sync to.
         :param delete_unmatched_files: Whether to delete files at the target that are not present at the source.
+        :param fail_fast: Raise recoverable POSIX source listing errors. Always enabled for ``delete_unmatched_files``.
         :param description: Description of sync process for logging purposes.
         :param num_worker_processes: The number of worker processes to use.
         :param execution_mode: The execution mode to use. Currently supports "local" and "ray".
@@ -1365,6 +1370,7 @@ class SingleStorageClient(AbstractStorageClient):
             batch_size=batch_size,
             dryrun=dryrun,
             dryrun_output_path=dryrun_output_path,
+            fail_fast=fail_fast,
         )
 
     def sync_replicas(
@@ -1378,6 +1384,7 @@ class SingleStorageClient(AbstractStorageClient):
         patterns: PatternList | None = None,
         ignore_hidden: bool = True,
         symlink_handling: SymlinkHandling = SymlinkHandling.FOLLOW,
+        fail_fast: bool = False,
     ) -> None:
         """
         Sync files from this client to its replica storage clients.
@@ -1386,6 +1393,7 @@ class SingleStorageClient(AbstractStorageClient):
         :param replica_indices: Specific replica indices to sync to (0-indexed). If None, syncs to all writable replicas.
             Read-only replicas are skipped by default; explicitly selecting one raises ``ValueError``.
         :param delete_unmatched_files: When set to ``True``, delete files in replicas that don't exist in source.
+        :param fail_fast: Raise recoverable POSIX source listing errors. Always enabled for ``delete_unmatched_files``.
         :param description: Description of sync process for logging purposes.
         :param num_worker_processes: Number of worker processes for parallel sync.
         :param execution_mode: Execution mode (LOCAL or REMOTE).
@@ -1443,6 +1451,7 @@ class SingleStorageClient(AbstractStorageClient):
                 patterns=patterns,
                 ignore_hidden=ignore_hidden,
                 symlink_handling=symlink_handling,
+                fail_fast=fail_fast,
             )
 
     def list(

@@ -14,6 +14,7 @@
 # limitations under the License.
 
 import concurrent.futures
+import errno
 import os
 import sys
 import tempfile
@@ -31,9 +32,268 @@ from multistorageclient.config import StorageClientConfig
 from multistorageclient.constants import MEMORY_LOAD_LIMIT
 from multistorageclient.providers.base import BaseStorageProvider
 from multistorageclient.providers.manifest_metadata import DEFAULT_MANIFEST_BASE_DIR
+from multistorageclient.providers.posix_file import PosixFileStorageProvider
 from multistorageclient.sync import manager as sync_manager
 from multistorageclient.types import ExecutionMode, ObjectMetadata, PatternType, SymlinkHandling, SyncError
 from test_multistorageclient.unit.utils import config, tempdatastore
+
+
+@pytest.mark.parametrize("failure", ["stat", "dangling", "unreadable-staging-named-root"])
+def test_sync_stops_on_unlistable_source_entry(tmp_path, monkeypatch, failure):
+    source_name = ".bad.msc-dl" if failure == "unreadable-staging-named-root" else "source"
+    source, target = tmp_path / source_name, tmp_path / "target"
+    source.mkdir()
+    (target / "bad").mkdir(parents=True)
+    (target / "bad/keep").write_text("preserve")
+    (target / "extra").write_text("delete")
+    (source / "copy").write_text("copy")
+    bad_path = source / "bad"
+    if failure == "dangling":
+        bad_path.symlink_to("missing-directory", target_is_directory=True)
+    elif failure == "unreadable-staging-named-root":
+        listdir = os.listdir
+
+        def guarded_listdir(path="."):
+            if isinstance(path, str) and Path(path) == source:
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+            return listdir(path)
+
+        monkeypatch.setattr(os, "listdir", guarded_listdir)
+    else:
+        bad_path.mkdir()
+        lstat = os.lstat
+        failed = False
+
+        def fail_for_one_entry(path, *args, **kwargs):
+            nonlocal failed
+            if path == str(bad_path) and not failed:
+                failed = True
+                raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+            return lstat(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "lstat", fail_for_one_entry)
+
+    with pytest.raises(SyncError, match="bad"):
+        msc.sync(str(source), str(target), delete_unmatched_files=True)
+
+    assert (target / "bad/keep").read_text() == "preserve"
+    assert not (target / "copy").exists()
+    assert (target / "extra").exists()
+
+
+@pytest.mark.parametrize("source_root_exists", [False, True])
+def test_sync_with_explicit_files_preserves_target_when_source_is_missing(tmp_path, source_root_exists):
+    source_dir = tmp_path / "missing"
+    if source_root_exists:
+        source_dir.mkdir()
+    source, source_path = msc.resolve_storage_client(str(source_dir))
+    target_dir = tmp_path / "target"
+    target_dir.mkdir()
+    target_file = target_dir / "keep"
+    target_file.write_text("preserve")
+    target, target_path = msc.resolve_storage_client(str(target_dir))
+
+    with pytest.raises(SyncError, match="No such file or directory.*missing"):
+        target.sync_from(
+            source, source_path, target_path, delete_unmatched_files=True, source_files=["keep"], num_worker_processes=1
+        )
+
+    assert target_file.read_text() == "preserve"
+
+
+@pytest.mark.parametrize("overrides_listing", [False, True])
+def test_sync_protects_targets_with_custom_posix_provider(tmp_path, monkeypatch, overrides_listing):
+    class CustomPosixProvider(PosixFileStorageProvider):
+        pass
+
+    if overrides_listing:
+
+        def legacy_list_objects(
+            self,
+            path,
+            start_after=None,
+            end_at=None,
+            include_directories=False,
+            symlink_handling=SymlinkHandling.FOLLOW,
+        ):
+            return PosixFileStorageProvider._list_objects(
+                self, path, start_after, end_at, include_directories, symlink_handling
+            )
+
+        monkeypatch.setattr(CustomPosixProvider, "_list_objects", legacy_list_objects)
+
+    source_dir, target_dir = tmp_path / "source", tmp_path / "target"
+    blocked = source_dir / "blocked"
+    blocked.mkdir(parents=True)
+    (source_dir / "copy").write_text("copy")
+    (target_dir / "blocked").mkdir(parents=True)
+    (target_dir / "blocked/keep").write_text("preserve")
+    extra = target_dir / "extra"
+    extra.write_text("extra")
+
+    profiles = {
+        name: {"storage_provider": {"type": "file", "options": {"base_path": str(path)}}}
+        for name, path in (("source", source_dir), ("target", target_dir))
+    }
+    source = StorageClient(StorageClientConfig.from_dict({"profiles": profiles}, profile="source"))
+    target = StorageClient(StorageClientConfig.from_dict({"profiles": profiles}, profile="target"))
+    source._storage_provider = CustomPosixProvider(str(source_dir))
+
+    listdir = os.listdir
+
+    def guarded_listdir(path="."):
+        if isinstance(path, str) and Path(path) == blocked:
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+        return listdir(path)
+
+    monkeypatch.setattr(os, "listdir", guarded_listdir)
+
+    message = "Custom POSIX listing" if overrides_listing else "Permission denied.*blocked"
+    with pytest.raises(SyncError, match=message):
+        target.sync_from(source, "", "", delete_unmatched_files=True, num_worker_processes=1)
+
+    assert (target_dir / "blocked/keep").read_text() == "preserve"
+    assert not (target_dir / "copy").exists()
+    assert extra.exists()
+    if overrides_listing:
+        target.sync_from(source, "", "", num_worker_processes=1)
+        assert (target_dir / "copy").read_text() == "copy"
+        assert extra.exists()
+
+
+def test_sync_dryrun_keeps_deletions_empty_after_source_listing_error(tmp_path, monkeypatch):
+    source, target = tmp_path / "source", tmp_path / "target"
+    blocked = source / "z"
+    blocked.mkdir(parents=True)
+    (source / "b").write_text("new")
+    target.mkdir()
+    (target / "a").write_text("extra")
+    listdir = os.listdir
+
+    def guarded_listdir(path):
+        if Path(path) == blocked:
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+        return listdir(path)
+
+    monkeypatch.setattr(os, "listdir", guarded_listdir)
+    monkeypatch.setenv("MSC_SYNC_DISABLE_PARALLEL_LISTING", "1")
+    dryrun_dir = tmp_path / "dryrun"
+    with pytest.raises(SyncError, match="Permission denied"):
+        msc.sync(str(source), str(target), delete_unmatched_files=True, dryrun=True, dryrun_output_path=str(dryrun_dir))
+    assert (dryrun_dir / "files_to_delete.jsonl").read_text() == ""
+
+    result = msc.sync(str(source), str(target), dryrun=True, dryrun_output_path=str(dryrun_dir))
+    assert result.total_files_added == 1
+    with pytest.raises(SyncError, match="Permission denied"):
+        msc.sync(str(source), str(target), fail_fast=True, dryrun=True, dryrun_output_path=str(dryrun_dir))
+
+
+@pytest.mark.parametrize("parallel", [True, False])
+def test_sync_respects_custom_posix_client_listing(tmp_path, monkeypatch, parallel):
+    class FilteredClient(StorageClient):
+        def list(self, *args, **kwargs):
+            return (obj for obj in super().list(*args, **kwargs) if obj.key != "source/private")
+
+        def list_recursive(self, *args, **kwargs):
+            return (obj for obj in super().list_recursive(*args, **kwargs) if obj.key != "source/private")
+
+    if parallel:
+        monkeypatch.delenv("MSC_SYNC_DISABLE_PARALLEL_LISTING", raising=False)
+    else:
+        monkeypatch.setenv("MSC_SYNC_DISABLE_PARALLEL_LISTING", "1")
+    source_dir, target_dir = tmp_path / "source", tmp_path / "target"
+    source_dir.mkdir()
+    target_dir.mkdir()
+    (source_dir / "public").write_text("public")
+    (source_dir / "private").write_text("private")
+    client_config = StorageClientConfig.from_dict(
+        {"profiles": {"local": {"storage_provider": {"type": "file", "options": {"base_path": str(tmp_path)}}}}},
+        profile="local",
+    )
+    source = FilteredClient(client_config)
+    target = StorageClient(client_config)
+
+    result = target.sync_from(source, "source", "target", num_worker_processes=1)
+    assert result.total_files_added == 1
+    assert (target_dir / "public").read_text() == "public"
+    assert not (target_dir / "private").exists()
+    with pytest.raises(SyncError, match="Custom POSIX listing"):
+        target.sync_from(source, "source", "target", fail_fast=True, num_worker_processes=1)
+    assert not (target_dir / "private").exists()
+
+
+@pytest.mark.parametrize("conflict", ["file-to-directory", "directory-alias", "case-only-rename"])
+def test_sync_finishes_conflicting_posix_deletions_before_copying(tmp_path, monkeypatch, conflict):
+    monkeypatch.setenv("MSC_NUM_THREADS_PER_PROCESS", "2")
+    source_dir, target_dir = tmp_path / "source", tmp_path / "target"
+    source_dir.mkdir()
+    target_dir.mkdir()
+    if conflict == "file-to-directory":
+        key = "a/new"
+        (target_dir / "a").write_text("old")
+    elif conflict == "directory-alias":
+        key = "real/file"
+        (target_dir / "real").mkdir()
+        (target_dir / key).write_text("old")
+        (target_dir / "alias").symlink_to("real", target_is_directory=True)
+    else:
+        key = "a.txt"
+        (target_dir / "A.txt").write_text("old")
+        if not (target_dir / key).exists():
+            pytest.skip("case-only rename requires a case-insensitive target")
+    source_file = source_dir / key
+    source_file.parent.mkdir(parents=True, exist_ok=True)
+    source_file.write_text("replacement")
+
+    source, source_path = msc.resolve_storage_client(str(source_dir))
+    target, target_path = msc.resolve_storage_client(str(target_dir))
+    result = target.sync_from(source, source_path, target_path, delete_unmatched_files=True, num_worker_processes=1)
+
+    assert (target_dir / key).read_text() == "replacement"
+    assert result.total_files_deleted == 1
+    assert result.total_files_added == 1
+
+
+@pytest.mark.parametrize("copy_outcome", ["success", "blocked", "lost"])
+def test_sync_preserves_followed_source_until_copy_completes(tmp_path, monkeypatch, copy_outcome):
+    monkeypatch.setenv("MSC_NUM_THREADS_PER_PROCESS", "2")
+    source, target = tmp_path / "source", tmp_path / "target"
+    source.mkdir()
+    target.mkdir()
+    (target / "a").write_text("only copy")
+    (source / "z").symlink_to("../target/a")
+    client = StorageClient(
+        StorageClientConfig.from_dict(
+            {"profiles": {"local": {"storage_provider": {"type": "file", "options": {"base_path": str(tmp_path)}}}}},
+            profile="local",
+        )
+    )
+
+    if copy_outcome == "blocked":
+        (source / "a").mkdir()
+        (source / "a/new").write_text("replacement")
+        error = "copy destination blocker used by source"
+    elif copy_outcome == "lost":
+
+        def drop_copy_batches(*args, **kwargs):
+            file_queue = args[6]
+            while file_queue.get().operation != sync_manager.OperationType.STOP:
+                pass
+
+        monkeypatch.setattr(sync_manager, "sync_worker_process", drop_copy_batches)
+        error = "Only 0 of 1 POSIX copies completed"
+    else:
+        result = client.sync_from(client, "source", "target", delete_unmatched_files=True, num_worker_processes=1)
+        assert (target / "z").read_text() == "only copy"
+        assert not (target / "a").exists()
+        assert result.total_files_added == result.total_files_deleted == 1
+        return
+
+    with pytest.raises(SyncError, match=error):
+        client.sync_from(client, "source", "target", delete_unmatched_files=True, num_worker_processes=1)
+
+    assert (target / "a").read_text() == "only copy"
+    assert not (target / "z").exists()
 
 
 def get_file_timestamp(uri: str) -> float:

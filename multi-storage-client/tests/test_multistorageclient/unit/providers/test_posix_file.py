@@ -241,7 +241,7 @@ def test_list_objects_with_paths():
         assert len(results) == 0, "Partial path that doesn't exist should return empty results"
 
 
-def test_list_objects_recursive_skips_unreadable_directories():
+def test_posix_listing_fail_fast_controls_unreadable_directories():
     with tempfile.TemporaryDirectory() as temp_dir:
         ok_dir = os.path.join(temp_dir, "ok")
         os.makedirs(ok_dir)
@@ -264,6 +264,10 @@ def test_list_objects_recursive_skips_unreadable_directories():
         with patch("os.listdir", side_effect=listdir_with_blocked_dir):
             sequential = [obj.key for obj in provider.list_objects(path="")]
             recursive = [obj.key for obj in provider.list_objects_recursive(path="")]
+            with pytest.raises(PermissionError, match="blocked"):
+                list(provider.list_objects(path="", fail_fast=True))
+            with pytest.raises(PermissionError, match="blocked"):
+                list(provider.list_objects_recursive(path="", fail_fast=True))
 
         assert sequential == ["ok/a.txt"]
         assert recursive == ["ok/a.txt"]

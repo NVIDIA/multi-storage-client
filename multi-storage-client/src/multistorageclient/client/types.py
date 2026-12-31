@@ -450,6 +450,7 @@ class AbstractStorageClient(ABC):
         dryrun: bool = False,
         dryrun_output_path: str | None = None,
         symlink_handling: SymlinkHandling = SymlinkHandling.FOLLOW,
+        fail_fast: bool = False,
     ) -> SyncResult:
         """
         Syncs files from the source storage client to "path/".
@@ -458,6 +459,7 @@ class AbstractStorageClient(ABC):
         :param source_path: The logical path to sync from.
         :param target_path: The logical path to sync to.
         :param delete_unmatched_files: Whether to delete files at the target that are not present at the source.
+        :param fail_fast: Raise recoverable POSIX source listing errors. Always enabled for ``delete_unmatched_files``.
         :param description: Description of sync process for logging purposes.
         :param num_worker_processes: The number of worker processes to use.
         :param execution_mode: The execution mode to use. Currently supports "local" and "ray".
@@ -501,6 +503,7 @@ class AbstractStorageClient(ABC):
         patterns: PatternList | None = None,
         ignore_hidden: bool = True,
         symlink_handling: SymlinkHandling = SymlinkHandling.FOLLOW,
+        fail_fast: bool = False,
     ) -> None:
         """
         Sync files from this client to its replica storage clients.
@@ -508,6 +511,7 @@ class AbstractStorageClient(ABC):
         :param source_path: The logical path to sync from.
         :param replica_indices: Specific replica indices to sync to (0-indexed). If None, syncs to all replicas.
         :param delete_unmatched_files: When set to ``True``, delete files in replicas that don't exist in source.
+        :param fail_fast: Raise recoverable POSIX source listing errors. Always enabled for ``delete_unmatched_files``.
         :param description: Description of sync process for logging purposes.
         :param num_worker_processes: Number of worker processes for parallel sync.
         :param execution_mode: Execution mode (LOCAL or REMOTE).

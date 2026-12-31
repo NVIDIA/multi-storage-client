@@ -433,6 +433,7 @@ class CompositeStorageClient(AbstractStorageClient):
         dryrun: bool = False,
         dryrun_output_path: str | None = None,
         symlink_handling: SymlinkHandling = SymlinkHandling.FOLLOW,
+        fail_fast: bool = False,
     ) -> SyncResult:
         self._ensure_writable()
         raise NotImplementedError(
@@ -451,6 +452,7 @@ class CompositeStorageClient(AbstractStorageClient):
         patterns: PatternList | None = None,
         ignore_hidden: bool = True,
         symlink_handling: SymlinkHandling = SymlinkHandling.FOLLOW,
+        fail_fast: bool = False,
     ) -> None:
         """No-op for read-only client."""
         self._ensure_writable()

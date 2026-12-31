@@ -19,6 +19,11 @@ metadata returned by ``info`` for the same object. Metadata-provider and replica
 routes retain their own metadata handling. Custom client implementations and
 ``download_file`` overrides must accept the optional ``metadata`` argument.
 
+``StorageClient.sync_from()`` and ``multistorageclient.sync()`` accept
+``fail_fast=False``. Set it to ``True`` to raise recoverable POSIX source
+listing errors. Syncs that delete unmatched files always use strict source
+enumeration.
+
 .. autoclass:: multistorageclient.StorageClient
    :members:
    :undoc-members:
@@ -88,6 +93,10 @@ subclass in both its return annotation and the returned shallow copy.
 *********
 Providers
 *********
+
+The POSIX provider's ``list_objects()`` and ``list_objects_recursive()`` methods accept
+``fail_fast``. Set it to ``True`` to raise errors that the listing could otherwise skip.
+Errors that prevent the listing from continuing can raise in either mode.
 
 .. automodule:: multistorageclient.providers.posix_file
    :members:

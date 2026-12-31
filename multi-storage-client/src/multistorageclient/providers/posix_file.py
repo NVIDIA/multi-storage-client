@@ -13,15 +13,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import errno
 import glob
 import json
 import logging
 import os
 import shutil
+import stat
 import tempfile
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from enum import Enum
+from functools import partial
 from io import BytesIO, StringIO
 from typing import IO, Any, TypeVar
 
@@ -44,6 +47,11 @@ PROVIDER = "file"
 READ_CHUNK_SIZE = 8192
 
 logger = logging.getLogger(__name__)
+
+
+def _is_download_staging_name(name: str) -> bool:
+    """Check whether a directory name is reserved for download staging."""
+    return name.startswith(".") and name.endswith(".msc-dl")
 
 
 class _EntryType(Enum):
@@ -264,6 +272,151 @@ class PosixFileStorageProvider(BaseStorageProvider):
 
         return self._translate_errors(_invoke_api, operation="HEAD", path=path)
 
+    def list_objects(
+        self,
+        path: str,
+        start_after: str | None = None,
+        end_at: str | None = None,
+        include_directories: bool = False,
+        attribute_filter_expression: str | None = None,
+        show_attributes: bool = False,
+        symlink_handling: SymlinkHandling = SymlinkHandling.FOLLOW,
+        fail_fast: bool = False,
+    ) -> Iterator[ObjectMetadata]:
+        """List POSIX entries. See :meth:`BaseStorageProvider.list_objects` for filtering options.
+
+        :param fail_fast: Raise listing and metadata lookup errors that can otherwise be skipped.
+        """
+        if not fail_fast:
+            return super().list_objects(
+                path,
+                start_after,
+                end_at,
+                include_directories,
+                attribute_filter_expression,
+                show_attributes,
+                symlink_handling,
+            )
+        return self._list_objects_strict(
+            path,
+            start_after,
+            end_at,
+            include_directories,
+            attribute_filter_expression,
+            show_attributes,
+            symlink_handling,
+        )
+
+    def _list_objects_strict(
+        self,
+        path: str,
+        start_after: str | None = None,
+        end_at: str | None = None,
+        include_directories: bool = False,
+        attribute_filter_expression: str | None = None,
+        show_attributes: bool = False,
+        symlink_handling: SymlinkHandling = SymlinkHandling.FOLLOW,
+        skip_staging: bool = False,
+    ) -> Iterator[ObjectMetadata]:
+        list_objects = partial(
+            self._list_objects,
+            include_directories=include_directories,
+            symlink_handling=symlink_handling,
+            fail_fast=True,
+        )
+        if skip_staging:
+            list_objects = partial(list_objects, skip_staging=True)
+        evaluator = (
+            create_attribute_filter_evaluator(attribute_filter_expression) if attribute_filter_expression else None
+        )
+        for obj in self._list_strict(path, start_after, end_at, list_objects):
+            if show_attributes or attribute_filter_expression:
+                obj = self.get_object_metadata(obj.key)
+            if matches_attribute_filter_expression(obj, evaluator):
+                yield obj
+
+    def list_objects_recursive(
+        self,
+        path: str = "",
+        start_after: str | None = None,
+        end_at: str | None = None,
+        max_workers: int = 32,
+        look_ahead: int = 2,
+        symlink_handling: SymlinkHandling = SymlinkHandling.FOLLOW,
+        fail_fast: bool = False,
+    ) -> Iterator[ObjectMetadata]:
+        """List POSIX files recursively. See :meth:`BaseStorageProvider.list_objects_recursive`.
+
+        :param fail_fast: Raise listing errors that can otherwise be skipped.
+        """
+        if not fail_fast:
+            return super().list_objects_recursive(path, start_after, end_at, max_workers, look_ahead, symlink_handling)
+        return self._list_objects_recursive_strict(path, start_after, end_at, max_workers, look_ahead, symlink_handling)
+
+    def _list_objects_recursive_strict(
+        self,
+        path: str,
+        start_after: str | None = None,
+        end_at: str | None = None,
+        max_workers: int = 32,
+        look_ahead: int = 2,
+        symlink_handling: SymlinkHandling = SymlinkHandling.FOLLOW,
+        skip_staging: bool = False,
+    ) -> Iterator[ObjectMetadata]:
+        if not self.supports_parallel_listing:
+            return self._list_objects_strict(
+                path, start_after, end_at, symlink_handling=symlink_handling, skip_staging=skip_staging
+            )
+
+        shallow_list = partial(self._shallow_list, symlink_handling=symlink_handling, fail_fast=True)
+        if skip_staging:
+            shallow_list = partial(shallow_list, skip_staging=True)
+
+        def list_objects(full_path: str, start: str | None, end: str | None) -> Iterator[ObjectMetadata]:
+            return self._list_objects_recursive_impl(
+                full_path,
+                max_workers,
+                look_ahead,
+                start,
+                end,
+                symlink_handling,
+                shallow_list=shallow_list,
+            )
+
+        return self._list_strict(path, start_after, end_at, list_objects)
+
+    def _list_strict(
+        self,
+        path: str,
+        start_after: str | None,
+        end_at: str | None,
+        list_objects: Callable[[str, str | None, str | None], Iterator[ObjectMetadata]],
+    ) -> Iterator[ObjectMetadata]:
+        if start_after is not None and end_at is not None and start_after >= end_at:
+            raise ValueError(f"start_after ({start_after}) must be before end_at ({end_at})!")
+
+        path = self._prepend_base_path(path)
+        start_after = self._prepend_base_path(start_after) if start_after else None
+        end_at = self._prepend_base_path(end_at) if end_at else None
+        for obj in self._emit_metrics(
+            operation=BaseStorageProvider._Operation.LIST,
+            f=lambda: list_objects(path, start_after, end_at),
+        ):
+            obj.key = obj.key.removeprefix(self._base_path).lstrip("/")
+            yield obj
+
+    def _supports_strict_listing(self, parallel: bool) -> bool:
+        """The built-in walker can guarantee that source listing errors propagate."""
+        methods = (
+            ("list_objects_recursive", "_list_objects_recursive_impl", "_shallow_list")
+            if parallel
+            else ("list_objects",)
+        )
+        return all(
+            name not in vars(self) and getattr(type(self), name) is getattr(PosixFileStorageProvider, name)
+            for name in (*methods, "_list_objects", "_explore_directory")
+        )
+
     def _list_objects(
         self,
         path: str,
@@ -271,14 +424,19 @@ class PosixFileStorageProvider(BaseStorageProvider):
         end_at: str | None = None,
         include_directories: bool = False,
         symlink_handling: SymlinkHandling = SymlinkHandling.FOLLOW,
+        fail_fast: bool = False,
+        skip_staging: bool = False,
     ) -> Iterator[ObjectMetadata]:
         start_after = os.path.relpath(start_after, self._base_path) if start_after else None
         end_at = os.path.relpath(end_at, self._base_path) if end_at else None
 
         def _invoke_api() -> Iterator[ObjectMetadata]:
             symlink_path = path.rstrip("/") or path
-            if os.path.islink(symlink_path):
+            is_link = stat.S_ISLNK(os.lstat(symlink_path).st_mode) if fail_fast else os.path.islink(symlink_path)
+            if is_link:
                 if symlink_handling == SymlinkHandling.SKIP:
+                    if fail_fast:
+                        os.stat(symlink_path)
                     return
 
                 relative_path = self._validate_symlink_target(symlink_path, symlink_handling)
@@ -301,7 +459,9 @@ class PosixFileStorageProvider(BaseStorageProvider):
                     )
                     return
 
-            if os.path.isfile(path):
+            mode = os.stat(path).st_mode if fail_fast else None
+            is_file = stat.S_ISREG(mode) if mode is not None else os.path.isfile(path)
+            if is_file:
                 relative_path = os.path.relpath(path, self._base_path)
                 if (start_after is None or relative_path > start_after) and (end_at is None or relative_path <= end_at):
                     yield ObjectMetadata(
@@ -310,10 +470,18 @@ class PosixFileStorageProvider(BaseStorageProvider):
                         last_modified=datetime.fromtimestamp(os.path.getmtime(path), tz=UTC),
                     )
             dir_path = path.rstrip("/") + "/"
-            if not os.path.isdir(dir_path):
+            is_dir = stat.S_ISDIR(mode) if mode is not None else os.path.isdir(dir_path)
+            if not is_dir:
+                if fail_fast and not is_file:
+                    raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), path)
                 return
 
-            yield from self._explore_directory(dir_path, start_after, end_at, include_directories, symlink_handling)
+            explore = self._explore_directory
+            if fail_fast:
+                explore = partial(explore, fail_fast=True)
+            if skip_staging:
+                explore = partial(explore, skip_staging=True)
+            yield from explore(dir_path, start_after, end_at, include_directories, symlink_handling)
 
         return self._translate_errors(_invoke_api, operation="LIST", path=path)
 
@@ -326,14 +494,55 @@ class PosixFileStorageProvider(BaseStorageProvider):
         """
         return True
 
-    def _shallow_list(self, path: str, symlink_handling: SymlinkHandling) -> tuple[list[str], list[ObjectMetadata]]:
+    def _list_objects_recursive_impl(
+        self,
+        path: str,
+        max_workers: int,
+        look_ahead: int,
+        start_after: str | None,
+        end_at: str | None,
+        symlink_handling: SymlinkHandling,
+        *,
+        shallow_list: Callable[[str], tuple[list[str], list[ObjectMetadata]]] | None = None,
+    ) -> Iterator[ObjectMetadata]:
+        if shallow_list is None:
+
+            def expand_prefix(prefix: str) -> tuple[list[str], list[ObjectMetadata]]:
+                try:
+                    return self._shallow_list(prefix, symlink_handling)
+                except OSError as error:
+                    if prefix == path or isinstance(error, FileNotFoundError):
+                        raise
+                    logger.warning("Failed to list contents of %s: %s", prefix, error)
+                    return [], []
+
+            shallow_list = expand_prefix
+
+        return super()._list_objects_recursive_impl(
+            path,
+            max_workers,
+            look_ahead,
+            start_after,
+            end_at,
+            symlink_handling,
+            shallow_list=shallow_list,
+        )
+
+    def _shallow_list(
+        self, path: str, symlink_handling: SymlinkHandling, fail_fast: bool = False, skip_staging: bool = False
+    ) -> tuple[list[str], list[ObjectMetadata]]:
         """
         Adapt POSIX relative listing keys to the full-key contract expected by the recursive listing heap.
         """
         prefixes: list[str] = []
         objects: list[ObjectMetadata] = []
 
-        for item in self._list_objects(path, include_directories=True, symlink_handling=symlink_handling):
+        list_objects = self._list_objects
+        if fail_fast:
+            list_objects = partial(list_objects, fail_fast=True)
+        if skip_staging:
+            list_objects = partial(list_objects, skip_staging=True)
+        for item in list_objects(path, include_directories=True, symlink_handling=symlink_handling):
             full_key = self._prepend_base_path(item.key)
             if item.type == "directory" and item.symlink_target is None:
                 child_prefix = full_key + "/"
@@ -407,6 +616,8 @@ class PosixFileStorageProvider(BaseStorageProvider):
         end_at: str | None,
         include_directories: bool,
         symlink_handling: SymlinkHandling = SymlinkHandling.FOLLOW,
+        fail_fast: bool = False,
+        skip_staging: bool = False,
     ) -> Iterator[ObjectMetadata]:
         """
         Recursively explore a directory and yield objects in lexicographical order.
@@ -417,16 +628,25 @@ class PosixFileStorageProvider(BaseStorageProvider):
         :param include_directories: Whether to include directories in the result
         :param symlink_handling: How to handle symbolic links during listing.
         """
+        dir_entries = os.listdir(dir_path)
+        dir_entries.sort()
         try:
-            dir_entries = os.listdir(dir_path)
-            dir_entries.sort()
-
-            entries: list[tuple[str, str, _EntryType]] = []
+            entries: list[tuple[str, str, _EntryType, os.stat_result]] = []
             symlink_info: dict[str, tuple[str, str]] = {}
 
             for entry in dir_entries:
                 full_path = os.path.join(dir_path, entry)
-                is_link = os.path.islink(full_path)
+                staging_name = skip_staging and _is_download_staging_name(entry)
+                try:
+                    entry_stat = os.lstat(full_path)
+                except OSError as error:
+                    if staging_name and isinstance(error, FileNotFoundError):
+                        continue
+                    if fail_fast:
+                        raise
+                    logger.warning("Failed to stat %s while listing: %s", full_path, error)
+                    continue
+                is_link = stat.S_ISLNK(entry_stat.st_mode)
 
                 if is_link and symlink_handling == SymlinkHandling.SKIP:
                     continue
@@ -441,7 +661,14 @@ class PosixFileStorageProvider(BaseStorageProvider):
                     if (start_after is None or start_after < relative_path) and (
                         end_at is None or relative_path <= end_at
                     ):
-                        entries.append((relative_path, full_path, _EntryType.SYMLINK))
+                        try:
+                            target_stat = os.stat(full_path)
+                        except OSError as error:
+                            if fail_fast:
+                                raise
+                            logger.warning("Failed to stat %s while listing: %s", full_path, error)
+                            continue
+                        entries.append((relative_path, full_path, _EntryType.SYMLINK, target_stat))
                         symlink_info[relative_path] = (relative_target, target_type)
                     continue
 
@@ -449,14 +676,21 @@ class PosixFileStorageProvider(BaseStorageProvider):
                     relative_path = self._validate_symlink_target(full_path, symlink_handling)
                     if relative_path is None:
                         continue
+                    try:
+                        entry_stat = os.stat(full_path)
+                    except OSError as error:
+                        if fail_fast:
+                            raise
+                        logger.warning("Failed to stat %s while listing: %s", full_path, error)
+                        continue
 
                 relative_path = os.path.relpath(full_path, self._base_path)
 
                 if end_at is not None and relative_path > end_at:
                     continue
                 if start_after is None or relative_path > start_after:
-                    if os.path.isfile(full_path):
-                        entries.append((relative_path, full_path, _EntryType.FILE))
+                    if stat.S_ISREG(entry_stat.st_mode):
+                        entries.append((relative_path, full_path, _EntryType.FILE, entry_stat))
                         continue
                 elif include_directories:
                     continue
@@ -465,9 +699,11 @@ class PosixFileStorageProvider(BaseStorageProvider):
                     if descendant_prefix < start_after and not start_after.startswith(descendant_prefix):
                         continue
 
-                if os.path.isdir(full_path):
+                if stat.S_ISDIR(entry_stat.st_mode):
+                    if staging_name:
+                        continue
                     entry_type = _EntryType.DIRECTORY if include_directories else _EntryType.DIRECTORY_TO_EXPLORE
-                    entries.append((relative_path, full_path, entry_type))
+                    entries.append((relative_path, full_path, entry_type, entry_stat))
 
             # Sort keys must mirror the keys S3 ``list_objects_v2`` would return so POSIX
             # listings stay in the same raw-UTF-8-byte order. For directories (expanded or
@@ -475,20 +711,25 @@ class PosixFileStorageProvider(BaseStorageProvider):
             # delimiter must be part of the sort key. Otherwise the bare name ``a`` sorts
             # before sibling file ``a.txt`` (since ``""`` < ``".txt"``), but S3 orders the
             # nested key ``a/b.txt`` *after* ``a.txt`` because ``.`` (0x2E) < ``/`` (0x2F).
-            def _sort_key(entry: tuple[str, str, _EntryType]) -> str:
-                relative, _, entry_type = entry
+            def _sort_key(entry: tuple[str, str, _EntryType, os.stat_result]) -> str:
+                relative, _, entry_type, _ = entry
                 if entry_type in (_EntryType.DIRECTORY, _EntryType.DIRECTORY_TO_EXPLORE):
                     return relative + "/"
                 return relative
 
             entries.sort(key=_sort_key)
 
-            for relative_path, full_path, entry_type in entries:
+            explore = self._explore_directory
+            if fail_fast:
+                explore = partial(explore, fail_fast=True)
+            if skip_staging:
+                explore = partial(explore, skip_staging=True)
+            for relative_path, full_path, entry_type, entry_stat in entries:
                 if entry_type == _EntryType.FILE:
                     yield ObjectMetadata(
                         key=relative_path,
-                        content_length=os.path.getsize(full_path),
-                        last_modified=datetime.fromtimestamp(os.path.getmtime(full_path), tz=UTC),
+                        content_length=entry_stat.st_size,
+                        last_modified=datetime.fromtimestamp(entry_stat.st_mtime, tz=UTC),
                     )
                 elif entry_type == _EntryType.DIRECTORY:
                     yield ObjectMetadata(
@@ -498,22 +739,25 @@ class PosixFileStorageProvider(BaseStorageProvider):
                         last_modified=AWARE_DATETIME_MIN,
                     )
                 elif entry_type == _EntryType.DIRECTORY_TO_EXPLORE:
-                    yield from self._explore_directory(
-                        full_path, start_after, end_at, include_directories, symlink_handling
-                    )
+                    try:
+                        yield from explore(full_path, start_after, end_at, include_directories, symlink_handling)
+                    except OSError as error:
+                        if fail_fast or isinstance(error, FileNotFoundError):
+                            raise
+                        logger.warning("Failed to list contents of %s: %s", full_path, error)
                 elif entry_type == _EntryType.SYMLINK:
                     relative_target, target_type = symlink_info[relative_path]
                     yield ObjectMetadata(
                         key=relative_path,
                         content_length=0,
-                        last_modified=datetime.fromtimestamp(os.path.getmtime(full_path), tz=UTC),
+                        last_modified=datetime.fromtimestamp(entry_stat.st_mtime, tz=UTC),
                         type=target_type,
                         symlink_target=relative_target,
                     )
 
-        except FileNotFoundError:
-            raise
-        except (OSError, PermissionError) as e:
+        except OSError as e:
+            if fail_fast or isinstance(e, FileNotFoundError):
+                raise
             logger.warning(f"Failed to list contents of {dir_path}, caused by: {e}")
             return
 

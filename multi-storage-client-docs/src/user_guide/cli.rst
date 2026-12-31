@@ -395,6 +395,17 @@ Sync with cleanup (removes files in target not in source):
 
 When ``--include`` or ``--exclude`` patterns are given, ``--delete-unmatched-files`` only deletes target files that the patterns include. Target files that the patterns exclude are kept.
 
+By default, a copy-only sync can skip a POSIX source subdirectory that MSC lacks permission to list.
+MSC logs the error and keeps copying files it finds elsewhere in the source.
+Use ``--fail-fast`` to stop on listing errors that MSC would otherwise skip. Copies already queued can still finish.
+
+With ``--delete-unmatched-files``, MSC must finish listing the source successfully before deleting any target files.
+An unreadable subdirectory in the POSIX source stops the sync before any target deletions.
+On a POSIX target, if the source contains ``a/new.txt`` and the target already has a file named ``a``, MSC deletes that file first so it can create the directory.
+MSC removes other unmatched target files after the copies succeed.
+
+Dry runs follow the same listing rules when building the lists of files to copy and delete.
+
 The sync operation uses a parallel processing architecture with producer/consumer threads and multiple worker processes to maximize throughput. It efficiently compares files using metadata and only transfers files that have changed or are missing.
 
 For large files, the sync operation uses temporary files to avoid loading entire files into memory. Smaller files are transferred directly in memory for better performance.

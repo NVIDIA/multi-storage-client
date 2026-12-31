@@ -15,17 +15,25 @@
 
 import logging
 import os
+import pickle
+import stat
+import tempfile
 import threading
-from collections.abc import Iterator
+import unicodedata
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from enum import Enum
+from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, BinaryIO
 
 from ..constants import DEFAULT_SYNC_BATCH_SIZE
+from ..providers.posix_file import PosixFileStorageProvider, _is_download_staging_name
 from ..types import ObjectMetadata, SymlinkHandling
 from ..utils import NullStorageClient, PatternMatcher
 from .progress_bar import ProgressBar
 from .types import BatchOperation, EventLike, OperationBatch, OperationType, QueueLike
+from .worker import _is_reference_source, build_target_file_path
 
 if TYPE_CHECKING:
     from ..client.types import AbstractStorageClient
@@ -40,6 +48,12 @@ MSC_SYNC_DISABLE_PARALLEL_LISTING_ENV = "MSC_SYNC_DISABLE_PARALLEL_LISTING"
 SIZE_SMALL_THRESHOLD = 1 * 1024 * 1024  # 1 MB
 SIZE_MEDIUM_THRESHOLD = 64 * 1024 * 1024  # 64 MB
 SIZE_LARGE_THRESHOLD = 1024 * 1024 * 1024  # 1 GB
+
+
+def _posix_entry_id(path: str, entry: os.stat_result) -> tuple[int, int, int, int, str]:
+    parent, name = os.path.split(path)
+    directory = os.stat(parent)
+    return directory.st_dev, directory.st_ino, entry.st_dev, entry.st_ino, unicodedata.normalize("NFD", name).casefold()
 
 
 class SizeBucket(Enum):
@@ -88,6 +102,9 @@ class ProducerThread(threading.Thread):
         source_files: list[str] | None = None,
         ignore_hidden: bool = True,
         batch_size: int = DEFAULT_SYNC_BATCH_SIZE,
+        fail_fast: bool = False,
+        posix_deletions: BinaryIO | None = None,
+        delete_posix_batch: Callable[[list[ObjectMetadata]], None] | None = None,
     ):
         super().__init__(daemon=True)
         if batch_size < MIN_BATCH_SIZE or batch_size > MAX_BATCH_SIZE:
@@ -107,6 +124,12 @@ class ProducerThread(threading.Thread):
         self.source_files = source_files
         self.ignore_hidden = ignore_hidden
         self.batch_size = batch_size
+        self.fail_fast = fail_fast or delete_unmatched_files
+        self._posix_deletions = posix_deletions
+        self._delete_posix_batch = delete_posix_batch
+        self._posix_deletion_count = 0
+        self._posix_blockers: set[str] = set()
+        self.copies_before_cleanup = 0
         self.error = None
         self.total_work_units = 0
         self._current_batch: list[tuple[ObjectMetadata, ObjectMetadata | None]] = []
@@ -204,24 +227,81 @@ class ProducerThread(threading.Thread):
         path: str,
         *,
         show_attributes: bool = False,
+        fail_fast: bool = False,
     ) -> Iterator[ObjectMetadata]:
         """Use existing listing APIs, then filter reserved POSIX staging paths.
 
         Prefer recursive listing unless attributes or settings require ``list``.
         Staging entries are filtered after traversal, without reading markers.
         """
-        if show_attributes or os.getenv(MSC_SYNC_DISABLE_PARALLEL_LISTING_ENV) is not None:
-            listing = client.list(
-                path=path,
-                show_attributes=show_attributes,
-                symlink_handling=self.symlink_handling,
+        parallel = not show_attributes and os.getenv(MSC_SYNC_DISABLE_PARALLEL_LISTING_ENV) is None
+        listing = (
+            self._list_posix_strict(client, path, parallel, show_attributes, skip_staging=True) if fail_fast else None
+        )
+        if listing is None:
+            if parallel:
+                listing = client.list_recursive(path=path, symlink_handling=self.symlink_handling)
+            else:
+                listing = client.list(
+                    path=path, show_attributes=show_attributes, symlink_handling=self.symlink_handling
+                )
+        return self._exclude_download_staging(listing) if client._is_posix_file_storage_provider() else listing
+
+    def _list_posix_strict(
+        self,
+        client: "AbstractStorageClient",
+        path: str,
+        parallel: bool,
+        show_attributes: bool,
+        skip_staging: bool = False,
+    ) -> Iterator[ObjectMetadata] | None:
+        """Request strict enumeration only when the source lists directly from POSIX."""
+        if not client._is_posix_file_storage_provider():
+            return None
+
+        from ..client.client import StorageClient
+        from ..client.single import SingleStorageClient
+
+        source = client.delegate if isinstance(client, StorageClient) else client
+        if not isinstance(source, SingleStorageClient):
+            return None
+        source._ensure_current_process()
+        provider = source._storage_provider
+        if source._metadata_provider is not None or not isinstance(provider, PosixFileStorageProvider):
+            return None
+
+        parallel = parallel and provider.supports_parallel_listing
+        method = "list_recursive" if parallel else "list"
+        if (
+            method in vars(client)
+            or method in vars(source)
+            or (
+                isinstance(client, StorageClient)
+                and getattr(type(client), method) is not getattr(StorageClient, method)
+            )
+            or getattr(type(source), method) is not getattr(SingleStorageClient, method)
+            or not provider._supports_strict_listing(parallel)
+        ):
+            raise NotImplementedError("Custom POSIX listing does not support strict source enumeration.")
+
+        single_file, effective_path = source._resolve_single_file(path, None, None, False, None, fail_fast=True)
+        if single_file is not None:
+            return iter((single_file,))
+        if effective_path is None:
+            return iter(())
+
+        if parallel:
+            objects = provider._list_objects_recursive_strict(
+                effective_path, symlink_handling=self.symlink_handling, skip_staging=skip_staging
             )
         else:
-            listing = client.list_recursive(
-                path=path,
+            objects = provider._list_objects_strict(
+                effective_path,
+                show_attributes=show_attributes,
                 symlink_handling=self.symlink_handling,
+                skip_staging=skip_staging,
             )
-        return self._exclude_download_staging(listing) if client._is_posix_file_storage_provider() else listing
+        return source._filter_and_decorate(objects, include_url_prefix=False, pattern_matcher=None)
 
     @staticmethod
     def _is_download_staging_path(path: str, *, directory: bool = False) -> bool:
@@ -239,7 +319,7 @@ class ProducerThread(threading.Thread):
             ``.msc-dl``.
         """
         parts = Path(path).parts if directory else Path(path).parts[:-1]
-        return any(part.startswith(".") and part.endswith(".msc-dl") for part in parts)
+        return any(_is_download_staging_name(part) for part in parts)
 
     def _exclude_download_staging(self, listing: Iterator[ObjectMetadata]) -> Iterator[ObjectMetadata]:
         """Filter staging paths from an automatic POSIX listing, preserving order.
@@ -261,6 +341,13 @@ class ProducerThread(threading.Thread):
         files and automatic listings.
         """
         if self.source_files is not None:
+            if (
+                self.delete_unmatched_files
+                and not isinstance(self.source_client, NullStorageClient)
+                and self.source_client._is_posix_file_storage_provider()
+                and getattr(self.source_client, "_metadata_provider", None) is None
+            ):
+                self.source_client.info(self.source_path, strict=False)
             # The merge loop in run() requires both iterators to be sorted by key, so the
             # caller-supplied list must be sorted (and de-duplicated) before being resolved.
             for rel_file_path in sorted({p.lstrip("/") for p in self.source_files}):
@@ -274,10 +361,16 @@ class ProducerThread(threading.Thread):
                         and self.source_client._is_posix_file_storage_provider()
                     ):
                         # POSIX listing owns symlink validation and dereferencing; info() reports the link itself.
-                        link_metadata = next(
-                            self.source_client.list(path=source_file_path, symlink_handling=self.symlink_handling),
-                            None,
+                        listing = (
+                            self._list_posix_strict(self.source_client, source_file_path, False, False)
+                            if self.fail_fast
+                            else None
                         )
+                        if listing is None:
+                            listing = self.source_client.list(
+                                path=source_file_path, symlink_handling=self.symlink_handling
+                            )
+                        link_metadata = next(listing, None)
                         if link_metadata is None:
                             continue
                         source_metadata = link_metadata.replace(metadata=source_metadata.metadata)
@@ -285,6 +378,10 @@ class ProducerThread(threading.Thread):
                         source_metadata.metadata = None
                     yield source_metadata
                 except FileNotFoundError:
+                    if self.delete_unmatched_files or (
+                        self.fail_fast and self.source_client._is_posix_file_storage_provider()
+                    ):
+                        raise
                     logger.warning(f"File in source_files not found at source: {source_file_path}")
                     continue
             return
@@ -293,115 +390,242 @@ class ProducerThread(threading.Thread):
             self.source_client,
             self.source_path,
             show_attributes=self.preserve_source_attributes,
+            fail_fast=self.fail_fast,
         ):
             if not self.preserve_source_attributes:
                 source_metadata.metadata = None
             yield source_metadata
 
-    def run(self):
-        try:
-            source_iter = (
-                metadata
-                for metadata in self._create_source_iterator()
-                if self.source_files is not None
-                or isinstance(self.target_client, NullStorageClient)
-                or not self.target_client._is_posix_file_storage_provider()
-                or not self._is_download_staging_path(
-                    os.path.join(self.target_path, metadata.key[len(self.source_path) :].lstrip("/")),
-                    directory=metadata.type == "directory",
-                )
-            )
+    def posix_cleanup(self) -> Iterator[ObjectMetadata]:
+        """Yield unmatched target files that were not removed before the copies."""
+        if self._posix_deletions is not None and self._posix_deletion_count:
+            self._posix_deletions.seek(0)
+            for _ in range(self._posix_deletion_count):
+                entry = pickle.load(self._posix_deletions)
+                if entry.key not in self._posix_blockers:
+                    yield entry
 
-            target_show_attributes = bool(
-                self.preserve_source_attributes and getattr(self.target_client, "_metadata_provider", None)
-            )
-            target_iter = iter(
-                self._create_listing_iterator(
-                    self.target_client,
-                    self.target_path,
-                    show_attributes=target_show_attributes,
-                )
-            )
-
-            source_file = next(source_iter, None)
-            target_file = next(target_iter, None)
-
-            while source_file or target_file:
-                if self.shutdown_event.is_set():
-                    logger.info("ProducerThread: Shutdown event detected, stopping file enumeration")
+    def _remove_copy_blockers(self, copies: BinaryIO, num_copies: int) -> None:
+        destinations = set()
+        copies.seek(0)
+        for _ in range(num_copies):
+            source, _target = pickle.load(copies)
+            key = build_target_file_path(self.source_path, self.target_path, source)
+            path = self.target_client.get_posix_path(key)
+            while path:
+                try:
+                    entry = os.lstat(path)
+                except NotADirectoryError:
+                    path = os.path.dirname(path)
+                    continue
+                except FileNotFoundError:
                     break
+                if not stat.S_ISDIR(entry.st_mode):
+                    destinations.add(_posix_entry_id(path, entry))
+                    if source.symlink_target is None and stat.S_ISLNK(entry.st_mode):
+                        resolved = os.path.realpath(path)
+                        if os.path.isfile(resolved):
+                            destinations.add(_posix_entry_id(resolved, os.lstat(resolved)))
+                break
 
-                # Update progress and count each pair (or single) considered for syncing
-                self.progress.update_total(self.total_work_units)
+        blockers = []
+        blocker_files = set()
+        if destinations:
+            for entry in self.posix_cleanup():
+                path = self.target_client.get_posix_path(entry.key)
+                if path is None:
+                    continue
+                try:
+                    identity = _posix_entry_id(path, os.lstat(path))
+                except FileNotFoundError:
+                    continue
+                if identity in destinations:
+                    blockers.append(entry)
+                    resolved = os.path.realpath(path)
+                    blocker_files.add(_posix_entry_id(resolved, os.stat(resolved)))
 
-                if source_file and target_file:
-                    source_key = source_file.key[len(self.source_path) :].lstrip("/")
-                    target_key = target_file.key[len(self.target_path) :].lstrip("/")
+        if blockers and self.source_client._is_posix_file_storage_provider():
+            copies.seek(0)
+            for _ in range(num_copies):
+                source, _target = pickle.load(copies)
+                if source.symlink_target is not None:
+                    continue
+                source_path = (
+                    source.key
+                    if _is_reference_source(self.source_client)
+                    else self.source_client.get_posix_path(source.key)
+                )
+                if source_path is None:
+                    continue
+                resolved = os.path.realpath(source_path)
+                if _posix_entry_id(resolved, os.stat(resolved)) in blocker_files:
+                    raise ValueError(f"Cannot delete a POSIX copy destination blocker used by source {source.key!r}")
 
-                    # Skip hidden files and directories
-                    if self._is_hidden(source_key):
-                        source_file = next(source_iter, None)
-                        continue
+        if self._delete_posix_batch is not None:
+            entries = iter(blockers)
+            while batch := list(islice(entries, self.batch_size)):
+                if self.shutdown_event.is_set():
+                    return
+                self._delete_posix_batch(batch)
+                self._posix_blockers.update(entry.key for entry in batch)
 
-                    if self._is_hidden(target_key):
-                        target_file = next(target_iter, None)
-                        continue
+    def _compare_listings(self, deletions: BinaryIO | None, copies: BinaryIO | None) -> None:
+        """Compare source and target, staging operations that need a complete source listing."""
+        num_deletions = 0
+        num_copies = 0
 
-                    if source_key < target_key:
-                        # Check if file should be included based on patterns
-                        if not self.pattern_matcher or self.pattern_matcher.should_include_file(source_key):
-                            self._enqueue_operation(OperationType.ADD, source_file)
-                            self.total_work_units += 1
-                        source_file = next(source_iter, None)
-                    elif source_key > target_key:
-                        if self.delete_unmatched_files and (
-                            not self.pattern_matcher or self.pattern_matcher.should_include_file(target_key)
-                        ):
-                            self._enqueue_operation(OperationType.DELETE, target_file)
-                            self.total_work_units += 1
-                        target_file = next(target_iter, None)  # Skip unmatched target file
-                    else:
-                        # Both exist, compare metadata
-                        if not self._match_file_metadata(source_file, target_file):
-                            # Check if file should be included based on patterns
-                            if not self.pattern_matcher or self.pattern_matcher.should_include_file(source_key):
-                                self._enqueue_operation(OperationType.ADD, source_file, target_file)
-                                self.total_work_units += 1
-                        else:
-                            self.progress.update_progress()
-                            self.total_work_units += 1
+        def queue_copy(source: ObjectMetadata, target: ObjectMetadata | None = None) -> None:
+            nonlocal num_copies
+            if copies is None:
+                self._enqueue_operation(OperationType.ADD, source, target)
+            else:
+                pickle.dump((source, target), copies)
+                num_copies += 1
+            self.total_work_units += 1
 
-                        source_file = next(source_iter, None)
-                        target_file = next(target_iter, None)
-                elif source_file:
-                    source_key = source_file.key[len(self.source_path) :].lstrip("/")
+        def queue_delete(target: ObjectMetadata) -> None:
+            nonlocal num_deletions
+            if deletions is None:
+                self._enqueue_operation(OperationType.DELETE, target)
+                self.total_work_units += 1
+            else:
+                pickle.dump(target, deletions)
+                num_deletions += 1
 
-                    # Skip hidden files and directories
-                    if self._is_hidden(source_key):
-                        source_file = next(source_iter, None)
-                        continue
+        source_iter = (
+            metadata
+            for metadata in self._create_source_iterator()
+            if self.source_files is not None
+            or isinstance(self.target_client, NullStorageClient)
+            or not self.target_client._is_posix_file_storage_provider()
+            or not self._is_download_staging_path(
+                os.path.join(self.target_path, metadata.key[len(self.source_path) :].lstrip("/")),
+                directory=metadata.type == "directory",
+            )
+        )
 
+        target_show_attributes = bool(
+            self.preserve_source_attributes and getattr(self.target_client, "_metadata_provider", None)
+        )
+        target_iter = iter(
+            self._create_listing_iterator(
+                self.target_client,
+                self.target_path,
+                show_attributes=target_show_attributes,
+            )
+        )
+
+        source_file = next(source_iter, None)
+        target_file = next(target_iter, None)
+        if target_file is None:
+            copies = None
+        while source_file or target_file:
+            if self.shutdown_event.is_set():
+                logger.info("ProducerThread: Shutdown event detected, stopping file enumeration")
+                break
+
+            # Update progress and count each pair (or single) considered for syncing
+            self.progress.update_total(self.total_work_units)
+
+            if source_file and target_file:
+                source_key = source_file.key[len(self.source_path) :].lstrip("/")
+                target_key = target_file.key[len(self.target_path) :].lstrip("/")
+
+                # Skip hidden files and directories
+                if self._is_hidden(source_key):
+                    source_file = next(source_iter, None)
+                    continue
+
+                if self._is_hidden(target_key):
+                    target_file = next(target_iter, None)
+                    continue
+
+                if source_key < target_key:
                     # Check if file should be included based on patterns
                     if not self.pattern_matcher or self.pattern_matcher.should_include_file(source_key):
-                        self._enqueue_operation(OperationType.ADD, source_file)
-                        self.total_work_units += 1
+                        queue_copy(source_file)
                     source_file = next(source_iter, None)
-                elif target_file:
-                    target_key = target_file.key[len(self.target_path) :].lstrip("/")
-
-                    # Skip hidden files and directories
-                    if self._is_hidden(target_key):
-                        target_file = next(target_iter, None)
-                        continue
-
+                elif source_key > target_key:
                     if self.delete_unmatched_files and (
                         not self.pattern_matcher or self.pattern_matcher.should_include_file(target_key)
                     ):
-                        self._enqueue_operation(OperationType.DELETE, target_file)
+                        queue_delete(target_file)
+                    target_file = next(target_iter, None)  # Skip unmatched target file
+                else:
+                    # Both exist, compare metadata
+                    if not self._match_file_metadata(source_file, target_file):
+                        # Check if file should be included based on patterns
+                        if not self.pattern_matcher or self.pattern_matcher.should_include_file(source_key):
+                            queue_copy(source_file, target_file)
+                    else:
+                        self.progress.update_progress()
                         self.total_work_units += 1
-                    target_file = next(target_iter, None)
 
-            self.progress.update_total(self.total_work_units)
+                    source_file = next(source_iter, None)
+                    target_file = next(target_iter, None)
+            elif source_file:
+                source_key = source_file.key[len(self.source_path) :].lstrip("/")
+
+                # Skip hidden files and directories
+                if self._is_hidden(source_key):
+                    source_file = next(source_iter, None)
+                    continue
+
+                # Check if file should be included based on patterns
+                if not self.pattern_matcher or self.pattern_matcher.should_include_file(source_key):
+                    queue_copy(source_file)
+                source_file = next(source_iter, None)
+            elif target_file:
+                target_key = target_file.key[len(self.target_path) :].lstrip("/")
+
+                # Skip hidden files and directories
+                if self._is_hidden(target_key):
+                    target_file = next(target_iter, None)
+                    continue
+
+                if self.delete_unmatched_files and (
+                    not self.pattern_matcher or self.pattern_matcher.should_include_file(target_key)
+                ):
+                    queue_delete(target_file)
+                target_file = next(target_iter, None)
+
+        if deletions is not None and num_deletions and not self.shutdown_event.is_set():
+            self.progress.update_total(self.total_work_units + num_deletions)
+            if copies is not None and num_copies:
+                self._posix_deletion_count = num_deletions
+                self.copies_before_cleanup = num_copies
+                self.total_work_units += num_deletions
+                self._remove_copy_blockers(copies, num_copies)
+            else:
+                self._flush_batch()
+                deletions.seek(0)
+                for _ in range(num_deletions):
+                    if self.shutdown_event.is_set():
+                        break
+                    self._enqueue_operation(OperationType.DELETE, pickle.load(deletions))
+                    self.total_work_units += 1
+
+        if copies is not None and num_copies and not self.shutdown_event.is_set():
+            copies.seek(0)
+            for _ in range(num_copies):
+                if self.shutdown_event.is_set():
+                    break
+                source, target = pickle.load(copies)
+                self._enqueue_operation(OperationType.ADD, source, target)
+
+        self.progress.update_total(self.total_work_units)
+
+    def run(self):
+        try:
+            with ExitStack() as stack:
+                deletions, copies = None, None
+                if self.delete_unmatched_files and not isinstance(self.source_client, NullStorageClient):
+                    deletions = self._posix_deletions
+                    if deletions is None:
+                        deletions = stack.enter_context(tempfile.TemporaryFile())
+                    else:
+                        copies = stack.enter_context(tempfile.TemporaryFile())
+                self._compare_listings(deletions, copies)
         except Exception as e:
             self.error = e
         finally:

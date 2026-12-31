@@ -334,6 +334,74 @@ def test_sync_command_with_real_files_and_patterns(run_cli):
         assert "Synchronization completed successfully" in stdout
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can list directories without read permission")
+@pytest.mark.parametrize("parallel_listing", [True, False])
+@pytest.mark.parametrize("mode", ["default", "delete", "fail-fast"])
+def test_sync_handles_unreadable_source_directory(run_cli, tmp_path, monkeypatch, parallel_listing, mode):
+    if parallel_listing:
+        monkeypatch.delenv("MSC_SYNC_DISABLE_PARALLEL_LISTING", raising=False)
+    else:
+        monkeypatch.setenv("MSC_SYNC_DISABLE_PARALLEL_LISTING", "1")
+
+    source, target = tmp_path / "source", tmp_path / "target"
+    source_files = ["b/keep", "dir1/keep", "z/keep"]
+    target_files = [*source_files, "a/extra", "dir1/unmatched", "dir10/unmatched"]
+    for root, keys in (
+        (source, [*source_files, "zz/new"]),
+        (target, target_files),
+    ):
+        for key in keys:
+            file = root / key
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(key)
+
+    unreadable = source / "dir1"
+    args = {"default": [], "delete": ["--delete-unmatched-files"], "fail-fast": ["--fail-fast"]}[mode]
+    try:
+        unreadable.chmod(0)
+        _, stderr = run_cli(
+            "sync", str(source), "--target-url", str(target), *args, expected_return_code=0 if mode == "default" else 1
+        )
+    finally:
+        unreadable.chmod(0o700)
+
+    assert "dir1" in stderr
+    assert "Permission denied" in stderr
+    if mode == "default":
+        target_files.append("zz/new")
+    assert sorted(p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file()) == sorted(target_files)
+
+
+@pytest.mark.parametrize("source_kind", ["missing", "missing-fail-fast", "dangling", "dangling-skipped", "empty"])
+def test_sync_distinguishes_missing_from_empty_source(run_cli, tmp_path, source_kind):
+    source, target = tmp_path / "source", tmp_path / "target"
+    target.mkdir()
+    target_file = target / "unmatched"
+    target_file.write_text("keep if source is missing")
+    source_exists = source_kind == "empty"
+    if source_exists:
+        source.mkdir()
+    elif source_kind.startswith("dangling"):
+        source.symlink_to(tmp_path / "missing-directory", target_is_directory=True)
+    symlink_handling = "skip" if source_kind == "dangling-skipped" else "follow"
+    listing_flag = "--fail-fast" if source_kind == "missing-fail-fast" else "--delete-unmatched-files"
+
+    _, stderr = run_cli(
+        "sync",
+        str(source),
+        "--target-url",
+        str(target),
+        listing_flag,
+        "--symlink-handling",
+        symlink_handling,
+        expected_return_code=0 if source_exists else 1,
+    )
+
+    assert target_file.exists() is not source_exists
+    if not source_exists:
+        assert "No such file or directory" in stderr or "Broken symlink" in stderr
+
+
 def test_ls_command_without_attribute_filter_expression(run_cli):
     with tempfile.TemporaryDirectory() as test_dir:
         # Create test files and subdirectory

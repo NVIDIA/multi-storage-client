@@ -192,6 +192,9 @@ def test_storage_client_sync_no_files(ray_cluster):
         source_client = StorageClient(StorageClientConfig.from_dict(config_dict=config_dict, profile="source"))
         target_client = StorageClient(StorageClientConfig.from_dict(config_dict=config_dict, profile="target"))
 
+        source_dir = source_client.get_posix_path("source/")
+        assert source_dir is not None
+        os.mkdir(source_dir)
         target_client.sync_from(source_client, "source/", "target/", execution_mode=ExecutionMode.RAY)
 
 
@@ -222,9 +225,13 @@ def test_storage_client_sync_with_files(ray_cluster):
 
         # Sync from source to target using Ray
         target_client = StorageClient(StorageClientConfig.from_dict(config_dict=config_dict, profile="target"))
-        target_client.sync_from(source_client, "source/", "target/", execution_mode=ExecutionMode.RAY)
+        target_client.write("target/dir_0", b"previous file")
+        result = target_client.sync_from(
+            source_client, "source/", "target/", delete_unmatched_files=True, execution_mode=ExecutionMode.RAY
+        )
 
         # Verify sync worked by checking target has the same files
+        assert result.total_files_deleted == 1
         synced_files = [
             f.key.removeprefix("target/") for f in list(target_client.list(path="target/")) if f.key.endswith(".txt")
         ]

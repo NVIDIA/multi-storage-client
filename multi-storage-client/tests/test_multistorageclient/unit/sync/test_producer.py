@@ -14,7 +14,9 @@
 # limitations under the License.
 
 import json
+import os
 import queue
+import tempfile
 import threading
 import time
 from datetime import UTC, datetime
@@ -250,7 +252,10 @@ def test_listing_uses_list_recursive_by_default():
         shutdown_event=threading.Event(),
     )
 
-    assert list(producer._create_listing_iterator(cast(StorageClient, source_client), "source/")) == source_files
+    assert (
+        list(producer._create_listing_iterator(cast(StorageClient, source_client), "source/", fail_fast=True))
+        == source_files
+    )
     assert list(producer._create_listing_iterator(cast(StorageClient, target_client), "target/")) == target_files
     assert list_recursive_calls == [
         ("source", {"path": "source/", "symlink_handling": producer.symlink_handling}),
@@ -298,7 +303,10 @@ def test_listing_uses_list_when_parallel_listing_disabled(monkeypatch):
         shutdown_event=threading.Event(),
     )
 
-    assert list(producer._create_listing_iterator(cast(StorageClient, source_client), "source/")) == source_files
+    assert (
+        list(producer._create_listing_iterator(cast(StorageClient, source_client), "source/", fail_fast=True))
+        == source_files
+    )
     assert list(producer._create_listing_iterator(cast(StorageClient, target_client), "target/")) == target_files
     assert list_calls == [
         ("source", {"path": "source/", "show_attributes": False, "symlink_handling": producer.symlink_handling}),
@@ -635,7 +643,11 @@ def test_progress_bar_update_in_producer_thread_without_deletion():
     assert progress.pbar.n == 2
 
 
-def test_progress_bar_update_in_producer_thread_with_deletion():
+def test_progress_bar_update_in_producer_thread_with_deletion(monkeypatch):
+    def unexpected_tempfile(*args, **kwargs):
+        pytest.fail("An empty source should stream deletions without a temporary file")
+
+    monkeypatch.setattr(tempfile, "TemporaryFile", unexpected_tempfile)
     source_client = NullStorageClient()
     target_client = MockStorageClient()
 
@@ -772,8 +784,8 @@ def test_delete_unmatched_files_keeps_pattern_excluded_target_files(patterns):
             break
         operations.extend((batch.operation, file_metadata.key) for file_metadata, _ in batch.items)
     assert operations == [
-        (OperationType.DELETE, "a.txt"),
         (OperationType.ADD, "b.txt"),
+        (OperationType.DELETE, "a.txt"),
         (OperationType.DELETE, "c.txt"),
     ]
     assert producer_thread.total_work_units == 3
@@ -1062,6 +1074,17 @@ def test_sync_excludes_download_state_from_copy_and_delete(
     )
     assert list(producer._create_listing_iterator(source_client, reserved_names[0])) == []
     assert list(producer._create_listing_iterator(source_client, reserved_names[0] + "/nested/000000.chunk")) == []
+    if marker_kind == "unreadable" and not explicit_files:
+        original_listdir = os.listdir
+
+        def guarded_listdir(path="."):
+            if isinstance(path, (str, os.PathLike)):
+                directory = Path(path)
+                if directory.parent == source_dir and directory.name in reserved_names:
+                    raise PermissionError("unreadable download staging directory")
+            return original_listdir(path)
+
+        monkeypatch.setattr(os, "listdir", guarded_listdir)
     producer.run()
     assert producer.error is None
     operations = []
@@ -1206,10 +1229,8 @@ def test_sync_keeps_object_keys_named_like_download_staging(tmp_path, explicit_f
     if explicit_files and posix_target:
         expected.insert(0, (OperationType.ADD, ".model.bin.msc-dl/chunk"))
     elif not posix_target:
-        expected = [
-            (OperationType.ADD, ".model.bin.msc-dl/chunk"),
-            (OperationType.DELETE, ".other.bin.msc-dl/chunk"),
-        ] + expected
+        expected.insert(0, (OperationType.ADD, ".model.bin.msc-dl/chunk"))
+        expected.append((OperationType.DELETE, ".other.bin.msc-dl/chunk"))
     assert operations == expected
     if posix_target:
         assert (tmp_path / ".model.bin.msc-dl/chunk").read_bytes() == b"keep local state"

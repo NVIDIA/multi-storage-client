@@ -41,6 +41,11 @@ class SyncAction(Action):
             help="Delete files at the target that are not present at the source",
         )
         parser.add_argument(
+            "--fail-fast",
+            action="store_true",
+            help="Stop on POSIX source listing errors that sync would otherwise skip",
+        )
+        parser.add_argument(
             "--verbose",
             action="store_true",
             help="Enable verbose logging",
@@ -202,6 +207,7 @@ class SyncAction(Action):
                     dryrun=args.dryrun,
                     dryrun_output_path=args.dryrun_output_path,
                     symlink_handling=symlink_handling,
+                    fail_fast=args.fail_fast,
                 )
                 if args.dryrun:
                     print(result)
@@ -224,6 +230,7 @@ class SyncAction(Action):
                     patterns=patterns,
                     ignore_hidden=ignore_hidden,
                     symlink_handling=symlink_handling,
+                    fail_fast=args.fail_fast,
                 )
             if args.verbose:
                 print("Synchronization completed successfully")

@@ -1140,6 +1140,8 @@ class BaseStorageProvider(StorageProvider):
         start_after: str | None,
         end_at: str | None,
         symlink_handling: SymlinkHandling,
+        *,
+        shallow_list: Callable[[str], _ShallowListResult] | None = None,
     ) -> Iterator[ObjectMetadata]:
         """
         Internal implementation of recursive listing with bounded parallelism.
@@ -1153,7 +1155,10 @@ class BaseStorageProvider(StorageProvider):
             )
             return
 
-        prefixes, objects = self._shallow_list(path, symlink_handling)
+        expand = (
+            shallow_list if shallow_list is not None else lambda prefix: self._shallow_list(prefix, symlink_handling)
+        )
+        prefixes, objects = expand(path)
 
         # Prune prefixes entirely beyond end_at to avoid wasted API calls.
         if end_at:
@@ -1173,7 +1178,7 @@ class BaseStorageProvider(StorageProvider):
         heap.extend(_ListingHeapItem(o.key, False, o) for o in objects)
         heapq.heapify(heap)
 
-        with _PrefixExpander(lambda p: self._shallow_list(p, symlink_handling), max_workers, look_ahead) as expander:
+        with _PrefixExpander(expand, max_workers, look_ahead) as expander:
             expander.enqueue(prefixes)
 
             while heap:

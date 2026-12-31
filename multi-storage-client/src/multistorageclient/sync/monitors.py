@@ -25,6 +25,7 @@ from .types import ErrorInfo, EventLike, OperationType, QueueLike, ResultMessage
 
 if TYPE_CHECKING:
     from ..client.types import AbstractStorageClient
+    from ..types import ObjectMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,13 @@ class ResultMonitorThread(threading.Thread):
         with self._totals_lock:
             return self.total_files_added, self.total_files_deleted, self.total_bytes_added, self.total_bytes_deleted
 
+    def record_delete(self, metadata: "ObjectMetadata") -> None:
+        """Count a completed deletion."""
+        with self._totals_lock:
+            self.total_files_deleted += 1
+            self.total_bytes_deleted += metadata.content_length
+        self.progress.update_progress()
+
     def run(self):
         try:
             while True:
@@ -105,10 +113,7 @@ class ResultMonitorThread(threading.Thread):
                     if self._metadata_provider:
                         with self._metadata_provider_lock or contextlib.nullcontext():
                             self._metadata_provider.remove_file(target_file_path)
-                    with self._totals_lock:
-                        self.total_files_deleted += 1
-                        self.total_bytes_deleted += physical_metadata.content_length
-                    self.progress.update_progress()
+                    self.record_delete(physical_metadata)
                 else:
                     assert_never(message)
         except Exception as e:

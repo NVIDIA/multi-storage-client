@@ -523,6 +523,7 @@ def sync(
     dryrun: bool = False,
     dryrun_output_path: str | None = None,
     symlink_handling: SymlinkHandling = SymlinkHandling.FOLLOW,
+    fail_fast: bool = False,
 ) -> SyncResult:
     """
     Syncs files from the source storage to the target storage.
@@ -530,6 +531,7 @@ def sync(
     :param source_url: The URL for the source storage.
     :param target_url: The URL for the target storage.
     :param delete_unmatched_files: Whether to delete files at the target that are not present at the source.
+    :param fail_fast: Raise recoverable POSIX source listing errors. Always enabled for ``delete_unmatched_files``.
     :param execution_mode: The execution mode to use. Currently supports "local" and "ray".
     :param patterns: PatternList for include/exclude filtering. If None, all files are included.
     :param preserve_source_attributes: Whether to preserve source file metadata attributes during synchronization.
@@ -565,6 +567,7 @@ def sync(
         dryrun=dryrun,
         dryrun_output_path=dryrun_output_path,
         symlink_handling=symlink_handling,
+        fail_fast=fail_fast,
     )
 
 
@@ -576,6 +579,7 @@ def sync_replicas(
     patterns: PatternList | None = None,
     ignore_hidden: bool = True,
     symlink_handling: SymlinkHandling = SymlinkHandling.FOLLOW,
+    fail_fast: bool = False,
 ) -> None:
     """
     Syncs files from the source storage to all the replicas.
@@ -583,6 +587,7 @@ def sync_replicas(
     :param source_url: The URL for the source storage.
     :param replica_indices: Specify the indices of the replicas to sync to. If not provided, all replicas will be synced. Index starts from 0.
     :param delete_unmatched_files: Whether to delete files at the replicas that are not present at the source.
+    :param fail_fast: Raise recoverable POSIX source listing errors. Always enabled for ``delete_unmatched_files``.
     :param execution_mode: The execution mode to use. Currently supports "local" and "ray".
     :param patterns: PatternList for include/exclude filtering. If None, all files are included.
     :param ignore_hidden: Whether to ignore hidden files and directories (starting with dot). Default is True.
@@ -601,6 +606,7 @@ def sync_replicas(
         patterns=patterns,
         ignore_hidden=ignore_hidden,
         symlink_handling=symlink_handling,
+        fail_fast=fail_fast,
     )
 
 
