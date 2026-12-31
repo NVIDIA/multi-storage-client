@@ -1407,6 +1407,7 @@ def _manifest_profile(base_path: Path) -> dict:
 
 
 def test_copy_keeps_manifest_attributes(tmp_path: Path):
+    """A copy gets the attributes that the manifest has for the source file."""
     config = {"profiles": {"data": _manifest_profile(tmp_path)}}
     client = StorageClient(StorageClientConfig.from_dict(config, "data"))
     client.write("file.txt", b"1", attributes={"split": "train"})
