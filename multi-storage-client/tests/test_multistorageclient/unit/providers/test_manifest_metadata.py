@@ -1394,3 +1394,31 @@ def test_realpath_symlink_cycle_raises():
     provider = _make_manifest_provider(files)
     with pytest.raises(ValueError, match="cycle"):
         provider.realpath("a")
+
+
+def _manifest_profile(base_path: Path) -> dict:
+    return {
+        "storage_provider": {"type": "file", "options": {"base_path": str(base_path)}},
+        "metadata_provider": {
+            "type": "manifest",
+            "options": {"manifest_path": DEFAULT_MANIFEST_BASE_DIR, "writable": True, "allow_overwrites": True},
+        },
+    }
+
+
+def test_copy_keeps_manifest_attributes(tmp_path: Path):
+    """A copy gets the attributes that the manifest has for the source file."""
+    config = {"profiles": {"data": _manifest_profile(tmp_path)}}
+    client = StorageClient(StorageClientConfig.from_dict(config, "data"))
+    client.write("file.txt", b"1", attributes={"split": "train"})
+    client.write("plain.txt", b"2")
+    client.commit_metadata()
+
+    client.copy("file.txt", "copy.txt")
+    client.copy("plain.txt", "plain-copy.txt")
+    client.commit_metadata()
+
+    assert client.info("copy.txt").metadata == {"split": "train"}
+    assert client.info("file.txt").metadata == {"split": "train"}
+    assert client.info("plain-copy.txt").metadata is None
+    assert client.glob("*", attribute_filter_expression='split = "train"') == ["copy.txt", "file.txt"]

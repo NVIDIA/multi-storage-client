@@ -824,10 +824,12 @@ class SingleStorageClient(AbstractStorageClient):
         self._ensure_writable()
         virtual_dest_path = dest_path
         if self._metadata_provider:
-            src_path = self._resolve_read_path(src_path)
+            physical_src_path = self._resolve_read_path(src_path)
             dest_path = self._resolve_write_path(dest_path)
-            self._storage_provider.copy_object(src_path, dest_path)
-            self._register_written_file(virtual_dest_path, dest_path)
+            self._storage_provider.copy_object(physical_src_path, dest_path)
+            # Attributes belong to logical metadata, so the physical copy doesn't include them.
+            attributes = self._metadata_provider.get_object_metadata(src_path).metadata
+            self._register_written_file(virtual_dest_path, dest_path, attributes)
         else:
             self._storage_provider.copy_object(src_path, dest_path)
 
