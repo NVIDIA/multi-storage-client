@@ -347,9 +347,14 @@ class ProducerThread(threading.Thread):
                         target_file = next(target_iter, None)
                         continue
 
+                    # Workers write a single-file source under the target path by its name, so match it by name.
+                    source_name = source_key or os.path.basename(source_file.key)
+                    if target_key:
+                        source_key = source_name
+
                     if source_key < target_key:
                         # Check if file should be included based on patterns
-                        if not self.pattern_matcher or self.pattern_matcher.should_include_file(source_key):
+                        if not self.pattern_matcher or self.pattern_matcher.should_include_file(source_name):
                             self._enqueue_operation(OperationType.ADD, source_file)
                             self.total_work_units += 1
                         source_file = next(source_iter, None)
@@ -364,7 +369,7 @@ class ProducerThread(threading.Thread):
                         # Both exist, compare metadata
                         if not self._match_file_metadata(source_file, target_file):
                             # Check if file should be included based on patterns
-                            if not self.pattern_matcher or self.pattern_matcher.should_include_file(source_key):
+                            if not self.pattern_matcher or self.pattern_matcher.should_include_file(source_name):
                                 self._enqueue_operation(OperationType.ADD, source_file, target_file)
                                 self.total_work_units += 1
                         else:
@@ -382,7 +387,8 @@ class ProducerThread(threading.Thread):
                         continue
 
                     # Check if file should be included based on patterns
-                    if not self.pattern_matcher or self.pattern_matcher.should_include_file(source_key):
+                    source_name = source_key or os.path.basename(source_file.key)
+                    if not self.pattern_matcher or self.pattern_matcher.should_include_file(source_name):
                         self._enqueue_operation(OperationType.ADD, source_file)
                         self.total_work_units += 1
                     source_file = next(source_iter, None)

@@ -1564,3 +1564,94 @@ def test_sync_delete_unmatched_files_in_subdirectory_with_manifest(
         assert not os.path.exists(os.path.join(target_root, "dir1/a.txt"))
         assert not os.path.exists(os.path.join(target_root, "dir1/sub/b.txt"))
         assert os.path.exists(os.path.join(target_root, "top.txt"))
+
+
+@pytest.mark.parametrize("target_suffix", ["", "/"])
+@pytest.mark.parametrize(
+    argnames="temp_data_store_type",
+    argvalues=[tempdatastore.TemporaryPOSIXDirectory, tempdatastore.TemporaryAWSS3Bucket],
+)
+def test_sync_single_file_delete_unmatched_files(
+    temp_data_store_type: type[tempdatastore.TemporaryDataStore], target_suffix: str, tmp_path: Path
+):
+    """Repeated syncs of one file must keep its copy at the target."""
+    msc.shortcuts._STORAGE_CLIENT_CACHE.clear()
+    source = tmp_path / "model.bin"
+    source.write_bytes(b"weights")
+
+    with temp_data_store_type() as target_store:
+        config.setup_msc_config(config_dict={"profiles": {"target": target_store.profile_config_dict()}})
+        target_url = "msc://target/backup"
+        # These sort before and after the synced file.
+        msc.write(f"{target_url}/a.txt", b"a")
+        msc.write(f"{target_url}/z.txt", b"z")
+
+        added_and_deleted = []
+        for _ in range(3):
+            result = msc.sync(str(source), target_url + target_suffix, delete_unmatched_files=True)
+            added_and_deleted.append((result.total_files_added, result.total_files_deleted))
+            assert [f.key for f in msc.list(target_url)] == [f"{target_url}/model.bin"]
+            with msc.open(f"{target_url}/model.bin", "rb") as file:
+                assert file.read() == b"weights"
+        assert added_and_deleted == [(1, 2), (0, 0), (0, 0)]
+
+        result = msc.sync(str(source), target_url + target_suffix, delete_unmatched_files=True, dryrun=True)
+        assert (result.total_files_added, result.total_files_deleted) == (0, 0)
+
+        source.write_bytes(b"new weights")
+        result = msc.sync(str(source), target_url + target_suffix, delete_unmatched_files=True)
+        assert (result.total_files_added, result.total_files_deleted) == (1, 0)
+        with msc.open(f"{target_url}/model.bin", "rb") as file:
+            assert file.read() == b"new weights"
+
+
+@pytest.mark.parametrize("target_files", [[], ["z.txt"], ["model.bin"]])
+@pytest.mark.parametrize(
+    argnames=["pattern", "expected_added"],
+    argvalues=[
+        [(PatternType.INCLUDE, "*.bin"), 1],
+        [(PatternType.INCLUDE, "*.txt"), 0],
+        [(PatternType.EXCLUDE, "*.bin"), 0],
+        [(PatternType.EXCLUDE, "*.txt"), 1],
+    ],
+)
+def test_sync_single_file_patterns(
+    pattern: tuple[PatternType, str], expected_added: int, target_files: list[str], tmp_path: Path
+):
+    """Include and exclude patterns are matched against the name of a single source file."""
+    source = tmp_path / "model.bin"
+    source.write_bytes(b"weights")
+    target = tmp_path / "backup"
+    target.mkdir()
+    for name in target_files:
+        (target / name).write_bytes(b"old")
+
+    result = msc.sync(str(source), str(target), patterns=[pattern])
+
+    assert result.total_files_added == expected_added
+
+
+def test_sync_single_file_to_existing_file_path_keeps_it(tmp_path: Path):
+    """A target path that names an existing file is compared with the source, not deleted as unmatched."""
+    source = tmp_path / "model.bin"
+    source.write_bytes(b"weights")
+    target = tmp_path / "renamed.bin"
+    target.write_bytes(b"weights")
+
+    result = msc.sync(str(source), str(target), delete_unmatched_files=True)
+
+    assert (result.total_files_added, result.total_files_deleted) == (0, 0)
+    assert target.read_bytes() == b"weights"
+
+
+def test_sync_single_hidden_file(tmp_path: Path):
+    """A hidden file named explicitly as the source is still synced."""
+    source = tmp_path / ".env"
+    source.write_bytes(b"KEY=value")
+    target = tmp_path / "backup"
+    target.mkdir()
+    (target / "z.txt").write_bytes(b"z")
+
+    for _ in range(2):
+        msc.sync(str(source), str(target), delete_unmatched_files=True)
+        assert (target / ".env").read_bytes() == b"KEY=value"
