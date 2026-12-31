@@ -16,6 +16,7 @@
 import asyncio
 import atexit
 import os
+import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -23,6 +24,7 @@ from glob import has_magic
 from typing import Any
 
 from fsspec.asyn import AsyncFileSystem, _run_coros_in_chunks
+from fsspec.utils import glob_translate
 
 from ..client import StorageClient
 from ..file import ObjectFile, PosixFile
@@ -187,15 +189,17 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
             return [path]
 
         matches = await self._glob(path, detail=True)
+        # Like _glob(), which matches a directory with a trailing slash.
+        pattern = re.compile(glob_translate(self._strip_protocol(path) + ("/" if path.endswith("/") else "")))
         paths = []
         for name, info in matches.items():
             if info["type"] == "directory":
                 if not recursive:
                     raise ValueError(f"'{name}' is a directory. Set recursive=True to delete entire directory.")
                 # A match can be both a directory and an object with the same name. The trailing slash targets the
-                # directory, and the name without it targets the object unless the pattern only matches directories.
+                # directory, and the name without it targets the object if the pattern also matches the bare name.
                 name = name.rstrip("/")
-                if not path.endswith("/"):
+                if pattern.match(name):
                     paths.append(name)
                 name += "/"
             paths.append(name)
