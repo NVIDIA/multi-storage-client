@@ -827,8 +827,14 @@ class GoogleStorageProvider(BaseStorageProvider):
                         worker_type=transfer_manager.THREAD,
                     )
                 finally:
-                    if temp_file_path and os.path.exists(temp_file_path):
-                        os.unlink(temp_file_path)
+                    # A cleanup failure must not turn a completed upload into a failed one.
+                    if temp_file_path:
+                        try:
+                            os.unlink(temp_file_path)
+                        except FileNotFoundError:
+                            pass
+                        except OSError as error:
+                            logger.warning("Could not remove temporary file %s: %s", temp_file_path, error)
 
                 return file_size
 

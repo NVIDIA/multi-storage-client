@@ -594,14 +594,17 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
 
         if self._mode in ("rb", "wb", "ab"):
             self._file = BytesIO()
-        elif self._mode in ("r", "w") and (self._errors is not None or self._newline is not None):
+        elif self._mode in ("r", "w") and (
+            self._encoding is not None or self._errors is not None or self._newline is not None
+        ):
             # Providers encode and decode StringIO themselves. Transfer bytes and apply the requested options here.
             self._text_buffer = BytesIO()
             self._file = io.TextIOWrapper(
                 self._text_buffer,
                 encoding=self._encoding if self._encoding is not None else "utf-8",
                 errors=self._errors,
-                newline=self._newline,
+                # With only an encoding, leave line endings as they are, like StringIO does.
+                newline="" if self._errors is None and self._newline is None else self._newline,
             )
         else:
             self._file = StringIO()
@@ -1040,9 +1043,8 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                 logger.warning(
                     f"Creating temporary file for {self._remote_path}. For better performance, please enable cache in the MSC config file."
                 )
-                # Create a temporary file and write the content to it
-                mode = "w" if self._mode == "r" else "wb"
-                temp_file = tempfile.NamedTemporaryFile(mode=mode, prefix=".msc_", delete=False)  # noqa: SIM115
+                # Create a temporary file and write the original bytes to it, whatever encoding they are in
+                temp_file = tempfile.NamedTemporaryFile(mode="wb", prefix=".msc_", delete=False)  # noqa: SIM115
                 try:
                     self._file.seek(0)  # raises if this file is closed
                     if isinstance(self._file, RemoteFileReader):
@@ -1050,7 +1052,15 @@ class ObjectFile(_ProcessLocalStream, IOBase, IO):
                         # size. A replica upload may still read the file under this name after the download returns.
                         self._storage_client.download_file(self._remote_path, temp_file.name)
                     else:
-                        temp_file.write(self._file.read())
+                        if self._text_buffer is not None:
+                            content = self._text_buffer.getvalue()
+                        else:
+                            content = self._file.read()
+                            if isinstance(content, str):
+                                # Storage providers decode StringIO destinations as UTF-8.
+                                content = content.encode("utf-8")
+                        temp_file.write(content)
+                        # The caller opens the file by its path.
                         temp_file.flush()
                 except BaseException:
                     # After a failed write, close() tries to write the rest again and can fail too.

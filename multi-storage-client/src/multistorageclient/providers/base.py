@@ -1273,12 +1273,20 @@ class BaseStorageProvider(StorageProvider):
         resolved_metadata = self._resolve_download_metadata(remote_paths, metadata, max_workers)
 
         rust_client = getattr(self, "_rust_client", None)
-        if rust_client is not None:
+        if rust_client is not None and self._can_use_rust_batch(remote_paths):
             self._download_files_async(
                 rust_client, remote_paths, local_paths, resolved_metadata, max_workers, transfer_callback
             )
         else:
             self._download_files_threaded(remote_paths, local_paths, resolved_metadata, max_workers, transfer_callback)
+
+    def _can_use_rust_transfer(self, key: str) -> bool:
+        """Whether the Rust client transfers the object under exactly this key."""
+        return True
+
+    def _can_use_rust_batch(self, remote_paths: Sequence[str]) -> bool:
+        """Whether the Rust client can transfer every path. Otherwise, each file picks its own client."""
+        return all(self._can_use_rust_transfer(path) for path in remote_paths)
 
     def _resolve_download_metadata(
         self,
@@ -1481,7 +1489,7 @@ class BaseStorageProvider(StorageProvider):
 
         has_any_attributes = attributes is not None and any(a is not None for a in attributes)
         rust_client = getattr(self, "_rust_client", None)
-        if rust_client is not None and not has_any_attributes:
+        if rust_client is not None and not has_any_attributes and self._can_use_rust_batch(remote_paths):
             self._upload_files_async(rust_client, local_paths, remote_paths, max_workers, transfer_callback)
         else:
             self._upload_files_threaded(local_paths, remote_paths, attributes, max_workers, transfer_callback)

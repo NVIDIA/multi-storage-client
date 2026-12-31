@@ -690,6 +690,10 @@ class S3StorageProvider(BaseStorageProvider):
 
         return self._translate_errors(_invoke_api, operation="PUT", bucket=bucket, key=key)
 
+    def _can_use_rust_transfer(self, key: str) -> bool:
+        # Rust client drops a trailing / and transfers a different object, see https://github.com/apache/arrow-rs/issues/7026
+        return self._rust_client is not None and not key.endswith("/")
+
     def _supports_suffix_range(self) -> bool:
         return self._rust_client is None
 
@@ -719,7 +723,7 @@ class S3StorageProvider(BaseStorageProvider):
         def _invoke_api() -> bytes:
             if byte_range:
                 bytes_range = f"bytes={byte_range.offset}-{byte_range.offset + byte_range.size - 1}"
-                if self._rust_client:
+                if self._can_use_rust_transfer(key):
                     response = run_async_rust_client_method(
                         self._rust_client,
                         "get",
@@ -730,7 +734,7 @@ class S3StorageProvider(BaseStorageProvider):
                 else:
                     response = self._s3_client.get_object(Bucket=bucket, Key=key, Range=bytes_range)
             else:
-                if self._rust_client:
+                if self._can_use_rust_transfer(key):
                     response = run_async_rust_client_method(self._rust_client, "get", key)
                     return response
                 else:
@@ -1109,7 +1113,7 @@ class S3StorageProvider(BaseStorageProvider):
 
             # Upload small files
             if file_size <= self._multipart_threshold:
-                if self._rust_client and not content_type and not self._is_directory_bucket(bucket):
+                if self._can_use_rust_transfer(key) and not content_type and not self._is_directory_bucket(bucket):
                     validated_attributes = validate_attributes(attributes)
                     rust_attributes = {"attributes": validated_attributes} if validated_attributes else {}
                     self._translate_errors(
@@ -1133,7 +1137,11 @@ class S3StorageProvider(BaseStorageProvider):
                 validated_attributes = validate_attributes(attributes)
                 if validated_attributes:
                     extra_args["Metadata"] = validated_attributes
-                if self._rust_client and "ContentType" not in extra_args and "StorageClass" not in extra_args:
+                if (
+                    self._can_use_rust_transfer(key)
+                    and "ContentType" not in extra_args
+                    and "StorageClass" not in extra_args
+                ):
                     rust_attributes = {"attributes": validated_attributes} if validated_attributes else {}
                     run_async_rust_client_method(
                         self._rust_client, "upload_multipart_from_file", f, key, **rust_attributes
@@ -1181,7 +1189,7 @@ class S3StorageProvider(BaseStorageProvider):
                     extra_args["Metadata"] = validated_attributes
 
                 if (
-                    self._rust_client
+                    self._can_use_rust_transfer(key)
                     and isinstance(f, io.BytesIO)
                     and "ContentType" not in extra_args
                     and "StorageClass" not in extra_args
@@ -1233,7 +1241,7 @@ class S3StorageProvider(BaseStorageProvider):
 
             # Download small files
             if metadata.content_length <= self._multipart_threshold:
-                if self._rust_client:
+                if self._can_use_rust_transfer(key):
                     self._translate_errors(
                         lambda: run_async_rust_client_method(self._rust_client, "download", key, f),
                         operation="GET",
@@ -1261,7 +1269,7 @@ class S3StorageProvider(BaseStorageProvider):
 
             # Download large files using TransferConfig
             def _invoke_api() -> int:
-                if self._rust_client:
+                if self._can_use_rust_transfer(key):
                     run_async_rust_client_method(self._rust_client, "download_multipart_to_file", key, f)
                 else:
                     temp_file_path: str | None = None

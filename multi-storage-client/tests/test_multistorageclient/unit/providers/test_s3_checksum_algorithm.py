@@ -26,6 +26,7 @@ from multistorageclient.providers.s3 import (
     StaticS3CredentialsProvider,
 )
 from multistorageclient.providers.s8k import S8KStorageProvider
+from multistorageclient.types import AWARE_DATETIME_MIN, ObjectMetadata, Range
 
 
 def _make_provider(
@@ -214,6 +215,72 @@ def test_rust_uploads_receive_attributes(rust_client_cls: MagicMock, tmp_path):
         assert run_rust.call_args.args[:3] == (rust_client, "upload_multipart_from_bytes", "bytes")
         assert run_rust.call_args.kwargs == {"attributes": attributes}
         provider._s3_client.upload_fileobj.assert_not_called()
+
+
+@patch("multistorageclient.providers.s3.RustClient")
+def test_large_buffer_with_trailing_slash_key_uses_boto3(rust_client_cls: MagicMock):
+    """The Rust client drops a trailing slash, so large buffers for such keys go through boto3."""
+    rust_client_cls.return_value = MagicMock()
+    provider = _make_provider(rust_client={})
+    provider._s3_client = MagicMock()
+    provider._multipart_threshold = 1
+
+    with patch("multistorageclient.providers.s3.run_async_rust_client_method") as run_rust:
+        provider._upload_file("test-bucket/dir/", io.BytesIO(b"payload"))
+
+    run_rust.assert_not_called()
+    assert provider._s3_client.upload_fileobj.call_args.kwargs["Key"] == "dir/"
+
+
+@pytest.mark.parametrize("multipart_threshold", [1, 1024])
+@patch("multistorageclient.providers.s3.RustClient")
+def test_transfers_with_trailing_slash_key_use_boto3(rust_client_cls: MagicMock, tmp_path, multipart_threshold: int):
+    """Uploads, reads and downloads of keys ending in a slash bypass the Rust client and keep the exact key."""
+    rust_client_cls.return_value = MagicMock()
+    provider = _make_provider(rust_client={})
+    s3_client = provider._s3_client = MagicMock()
+    s3_client.get_object.side_effect = lambda **_: {"Body": io.BytesIO(b"payload")}
+    s3_client.download_fileobj.side_effect = lambda **kwargs: kwargs["Fileobj"].write(b"payload")
+    provider._multipart_threshold = multipart_threshold
+    source = tmp_path / "source"
+    source.write_bytes(b"payload")
+    destination = tmp_path / "destination"
+    metadata = ObjectMetadata(key="test-bucket/dir/", content_length=7, last_modified=AWARE_DATETIME_MIN)
+
+    with patch("multistorageclient.providers.s3.run_async_rust_client_method") as run_rust:
+        provider._upload_file("test-bucket/dir/", str(source))
+        assert provider._get_object("test-bucket/dir/") == b"payload"
+        assert provider._get_object("test-bucket/dir/", Range(offset=0, size=7)) == b"payload"
+        provider._download_file("test-bucket/dir/", str(destination), metadata)
+
+    run_rust.assert_not_called()
+    assert destination.read_bytes() == b"payload"
+    assert {call.kwargs["Key"] for call in s3_client.method_calls} == {"dir/"}
+
+
+@patch("multistorageclient.providers.s3.RustClient")
+def test_batches_with_trailing_slash_key_use_boto3_for_that_key(rust_client_cls: MagicMock, tmp_path):
+    """Only the trailing-slash key of a batch goes through boto3."""
+    rust_client_cls.return_value = MagicMock()
+    provider = _make_provider(rust_client={})
+    s3_client = provider._s3_client = MagicMock()
+    s3_client.get_object.side_effect = lambda **_: {"Body": io.BytesIO(b"payload")}
+    sources = [tmp_path / "source-0", tmp_path / "source-1"]
+    for source in sources:
+        source.write_bytes(b"payload")
+    destinations = [str(tmp_path / "destination-0"), str(tmp_path / "destination-1")]
+    keys = ["dir/", "file"]
+    metadata = [ObjectMetadata(key=key, content_length=7, last_modified=AWARE_DATETIME_MIN) for key in keys]
+
+    with patch("multistorageclient.providers.s3.run_async_rust_client_method") as run_rust:
+        provider.upload_files([str(source) for source in sources], keys)
+        provider.download_files(keys, destinations, metadata)
+
+    assert {call.kwargs["Key"] for call in s3_client.method_calls} == {"dir/"}
+    assert [call.args[1:] for call in run_rust.call_args_list] == [
+        ("upload", str(sources[1]), "file"),
+        ("download", "file", destinations[1]),
+    ]
 
 
 @patch("multistorageclient.providers.s3.RustClient")
