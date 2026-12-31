@@ -16,6 +16,7 @@
 import asyncio
 import atexit
 import os
+import posixpath
 import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -24,7 +25,7 @@ from glob import has_magic
 from typing import Any
 
 from fsspec.asyn import AsyncFileSystem, _run_coros_in_chunks
-from fsspec.utils import glob_translate
+from fsspec.utils import glob_translate, other_paths
 
 from ..client import StorageClient
 from ..file import ObjectFile, PosixFile
@@ -270,6 +271,49 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
             )
         return results
 
+    def _check_mv_keeps_copies(self, path1, path2, recursive: bool, maxdepth: int | None) -> None:
+        """
+        Checks that a move doesn't copy a file to a path which is removed afterwards.
+
+        :param path1: The source path, or a list of them.
+        :param path2: The destination path, or a list of them.
+        :param recursive: Whether directories are moved recursively.
+        :param maxdepth: The maximum directory depth to copy.
+
+        :raises ValueError: If a file would be copied to a source path, or into a source directory.
+        """
+
+        def normalize(path: str) -> str:
+            return posixpath.normpath(self._strip_protocol(path).lstrip("/"))
+
+        def contains(directory: str, path: str) -> bool:
+            return path == directory or path.startswith(directory + "/")
+
+        sources = {normalize(p): p for p in ([path1] if isinstance(path1, str) else path1)}
+        if isinstance(path1, list) and isinstance(path2, list):
+            pairs = zip(path1, path2)
+        else:
+            # Every copy is at or under the destination, so listing the sources is only needed if they overlap.
+            root = normalize(path2)
+            if not any(contains(root, source) or contains(source, root) for source in sources):
+                return
+            # The rest matches how the parent class pairs the paths.
+            paths = self.expand_path(path1, recursive=recursive, maxdepth=maxdepth)
+            exists = False
+            if isinstance(path1, str):
+                if not recursive or maxdepth is not None:
+                    paths = [p for p in paths if not self.isdir(p)]
+                if not paths:
+                    return
+                exists = not path1.endswith("/") and (path2.endswith("/") or self.isdir(path2))
+            pairs = zip(paths, other_paths(paths, path2, exists=exists, flatten=not isinstance(path1, str)))
+
+        directories = [source for source, p in sources.items() if recursive and self.isdir(p)]
+        for p, destination in pairs:
+            name = normalize(destination)
+            if (name in sources or any(contains(directory, name) for directory in directories)) and not self.isdir(p):
+                raise ValueError(f"Cannot move '{p}' to '{destination}' because the move would delete it.")
+
     def mv(self, path1, path2, recursive=False, maxdepth=None, **kwargs):
         """
         Moves files or directories.
@@ -282,8 +326,9 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
         :param maxdepth: The maximum directory depth to copy.
         :param kwargs: Additional arguments for move functionality.
 
-        :raises ValueError: If a source path is a glob pattern, or if lists of sources and destinations differ in
-            length or a source in them is a directory.
+        :raises ValueError: If a source path is a glob pattern, if lists of sources and destinations differ in
+            length or a source in them is a directory, or if a file would be moved onto a source path or into a
+            source directory.
         """
         # The parent class expands patterns again after copying, so it could delete the copies.
         for p in [path1] if isinstance(path1, (str, os.PathLike)) else path1:
@@ -299,6 +344,8 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
             for p in path1:
                 if self.isdir(str(p)):
                     raise ValueError(f"Cannot move directory '{p}' in a list of paths paired with destinations.")
+        if path1 != path2:
+            self._check_mv_keeps_copies(path1, path2, recursive, maxdepth)
         super().mv(path1, path2, recursive=recursive, maxdepth=maxdepth, **kwargs)
 
     def cp_file(self, path1: str, path2: str, **kwargs: Any):
