@@ -1408,6 +1408,7 @@ def _manifest_profile(base_path: Path) -> dict:
 
 @pytest.mark.parametrize("source_files", [None, ["file.txt"]])
 def test_sync_keeps_source_manifest_attributes(tmp_path: Path, source_files: list[str] | None):
+    """A sync that doesn't copy the attributes leaves them in the source manifest."""
     config = {
         "profiles": {
             "source": _manifest_profile(tmp_path / "source"),
