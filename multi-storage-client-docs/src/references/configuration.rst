@@ -1595,8 +1595,9 @@ can be referenced using either ``${VAR}`` or ``$VAR`` syntax.
            access_key: ${AWS_ACCESS_KEY}
            secret_key: ${AWS_SECRET_KEY}
 
-In this example, the values will be replaced with the corresponding environment variables at runtime. If an
-environment variable is not set, the original string will be preserved.
+In this example, the values will be replaced with the corresponding environment variables at runtime. The value of an
+environment variable is used as it is, so it can contain ``$``. If an environment variable is not set, loading the
+configuration raises a ``ValueError``.
 
 The environment variable expansion works for any string value in the configuration file, including:
 

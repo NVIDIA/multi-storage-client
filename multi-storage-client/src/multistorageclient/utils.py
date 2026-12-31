@@ -270,6 +270,8 @@ def expand_env_vars(data: Any) -> Any:
 
     If an environment variable is not set, it raises a ValueError indicating the unresolved variables.
 
+    Values of environment variables are inserted as they are. A ``$`` in a value isn't a reference.
+
     Args:
         data (dict, list, str, or any): The data structure containing strings with possible
             environment variable references.
@@ -278,18 +280,18 @@ def expand_env_vars(data: Any) -> Any:
         The data structure with all environment variables expanded in the strings.
 
     Raises:
-        ValueError: If there are any unresolved environment variables in the strings after expansion.
+        ValueError: If a string references environment variables that are not set.
     """
     if isinstance(data, dict):
         return {key: expand_env_vars(value) for key, value in data.items()}
     elif isinstance(data, list):
         return [expand_env_vars(element) for element in data]
     elif isinstance(data, str):
-        expanded = os.path.expandvars(data)
-        unresolved_vars = re.findall(r"\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*", expanded)
+        references = re.finditer(r"\$\{([^}]+)\}|\$([A-Za-z_][A-Za-z0-9_]*)", data)
+        unresolved_vars = [match[0] for match in references if (match[1] or match[2]) not in os.environ]
         if unresolved_vars:
             raise ValueError(f"Unresolved environment variables {unresolved_vars} in '{data}'")
-        return expanded
+        return os.path.expandvars(data)
     else:
         return data
 

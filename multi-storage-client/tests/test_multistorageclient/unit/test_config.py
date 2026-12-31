@@ -2798,3 +2798,25 @@ def test_immutable_dict_rejects_in_place_union():
 
     assert frozen is alias
     assert frozen == original
+
+
+def test_environment_values_are_expanded_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "pa$word"))
+    monkeypatch.delenv("word", raising=False)
+    config = {
+        "profiles": {
+            "primary": {
+                "storage_provider": {"type": "file", "options": {"base_path": "${DATA_DIR}/primary"}},
+                "replicas": [{"replica_profile": "replica", "read_priority": 1}],
+            },
+            "replica": {"storage_provider": {"type": "file", "options": {"base_path": "${DATA_DIR}/replica"}}},
+        }
+    }
+    client = StorageClient(StorageClientConfig.from_dict(config, "primary"))
+    for storage_client in (client, client.replicas[0]):
+        storage_client.write("file.txt", b"content")
+
+    # The replica and the unpickled client are both built from the resolved configuration.
+    assert (tmp_path / "pa$word" / "primary" / "file.txt").read_bytes() == b"content"
+    assert (tmp_path / "pa$word" / "replica" / "file.txt").read_bytes() == b"content"
+    assert pickle.loads(pickle.dumps(client)).read("file.txt") == b"content"
