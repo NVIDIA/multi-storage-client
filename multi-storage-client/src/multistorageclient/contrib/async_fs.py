@@ -16,12 +16,15 @@
 import asyncio
 import atexit
 import os
+import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from glob import has_magic
 from typing import Any
 
 from fsspec.asyn import AsyncFileSystem, _run_coros_in_chunks
+from fsspec.utils import glob_translate
 
 from ..client import StorageClient
 from ..file import ObjectFile, PosixFile
@@ -171,26 +174,131 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
         """
         return await self.asynchronize_sync(self.rm_file, path, **kwargs)
 
+    async def _expand_rm_path(self, path: str, recursive: bool) -> list[str]:
+        """
+        Expands a path to remove if it's a pattern. A path which exists as written isn't treated as a pattern.
+
+        :param path: The path or pattern to expand.
+        :param recursive: Whether the pattern can match directories.
+
+        :return: The paths to remove. Empty if nothing matches the pattern.
+
+        :raises ValueError: If the pattern matches a directory and ``recursive`` is false.
+        """
+        if not has_magic(path) or await self._exists(path):
+            return [path]
+
+        matches = await self._glob(path, detail=True)
+        # Like _glob(), which matches a directory with a trailing slash.
+        pattern = re.compile(glob_translate(self._strip_protocol(path) + ("/" if path.endswith("/") else "")))
+        paths = []
+        for name, info in matches.items():
+            if info["type"] == "directory":
+                if not recursive:
+                    raise ValueError(f"'{name}' is a directory. Set recursive=True to delete entire directory.")
+                # A match can be both a directory and an object with the same name. The trailing slash targets the
+                # directory, and the name without it targets the object if the pattern also matches the bare name.
+                name = name.rstrip("/")
+                if pattern.match(name):
+                    paths.append(name)
+                name += "/"
+            paths.append(name)
+        return paths
+
     async def _rm(self, path, recursive=False, batch_size=None, **kwargs):
         """
-        Asynchronously removes a file or directory.
-        Instead of using the implementation in the parent class to expand the path and parallel delete the files,
-        we explicitly pass down the recursive value and use the delete method in the StorageClient to handle the directory deletion.
+        Asynchronously removes files or directories.
+        Unlike the implementation in the parent class, directories aren't expanded into their files. The recursive value
+        is passed down so the delete method in the StorageClient handles the directory deletion.
 
-        :param path: The file or directory path to remove.
+        :param path: The path or glob pattern to remove, or a list of them.
         :param recursive: Whether to recursively remove directories.
-        :param batch_size: The number of files to process in each batch.
+        :param batch_size: The number of paths to remove concurrently.
         :param kwargs: Additional arguments for remove functionality.
+
+        :raises FileNotFoundError: If there is nothing to remove.
+        :raises ValueError: If a directory would be removed and ``recursive`` is false.
         """
+        paths = [path] if isinstance(path, (str, os.PathLike)) else path
 
-        if "recursive" not in kwargs:
-            kwargs["recursive"] = recursive
+        targets: dict[str, str] = {}
+        for p in paths:
+            for target in await self._expand_rm_path(str(p).lstrip("/"), recursive):
+                # An object and the directory prefix with the same name can both exist.
+                name = self._strip_protocol(target) + ("/" if target.endswith("/") else "")
+                targets.setdefault(name, target)
+        if not targets:
+            raise FileNotFoundError(path)
 
-        return await _run_coros_in_chunks(
-            [self._rm_file(path, **kwargs)],
-            batch_size=-1,  # no throttling
-            nofiles=True,
-        )
+        if recursive:
+            # Removing a directory also removes everything under it. Paths are compared as written because object keys can
+            # contain "." and "..".
+            parents = {
+                name: [name[:i] for i, character in enumerate(name.rstrip("/")) if character == "/"] for name in targets
+            }
+            candidates = {parent for name in targets for parent in parents[name]}
+            candidates |= {name[:-1] for name in targets if name.endswith("/")}
+            directories = {
+                name
+                for name, target in targets.items()
+                if name.rstrip("/") in candidates
+                and (name.endswith("/") or (await self._info(target))["type"] == "directory")
+            }
+            prefixes = {name.rstrip("/") for name in directories}
+            targets = {
+                name: target
+                for name, target in targets.items()
+                # A path with ".." after the directory can be outside of it.
+                if not any(
+                    parent in prefixes and ".." not in name[len(parent) :].split("/") for parent in parents[name]
+                )
+                and not (name.endswith("/") and name[:-1] in directories)
+            }
+
+        # Paths with ".." go first because they can go through a directory which is also removed.
+        groups: tuple[list[str], list[str]] = ([], [])
+        for name, target in targets.items():
+            groups[".." not in name.split("/")].append(target)
+
+        results = []
+        for group in groups:
+            results += await _run_coros_in_chunks(
+                [self._rm_file(target, recursive=recursive, **kwargs) for target in group],
+                batch_size=batch_size or self.batch_size,
+                nofiles=True,
+            )
+        return results
+
+    def mv(self, path1, path2, recursive=False, maxdepth=None, **kwargs):
+        """
+        Moves files or directories.
+
+        :param path1: The source path, or a list of them. Glob patterns aren't supported, but a path with glob
+            characters is if it only matches itself. If both paths are lists, they must have the same length and the
+            sources must be files.
+        :param path2: The destination path, or a list of them.
+        :param recursive: Whether to recursively move directories.
+        :param maxdepth: The maximum directory depth to copy.
+        :param kwargs: Additional arguments for move functionality.
+
+        :raises ValueError: If a source path is a glob pattern, or if lists of sources and destinations differ in
+            length or a source in them is a directory.
+        """
+        # The parent class expands patterns again after copying, so it could delete the copies.
+        for p in [path1] if isinstance(path1, (str, os.PathLike)) else path1:
+            if has_magic(str(p)) and self.glob(str(p)) != [self._strip_protocol(p)]:
+                raise ValueError(f"Cannot move '{p}' because glob patterns are not supported.")
+        if isinstance(path1, list) and isinstance(path2, list):
+            # Paired lists are copied without being expanded, so a directory or a source without a destination would be
+            # removed without being copied.
+            if len(path1) != len(path2):
+                raise ValueError(
+                    f"Cannot move {len(path1)} paths to {len(path2)} destinations because the lists differ in length."
+                )
+            for p in path1:
+                if self.isdir(str(p)):
+                    raise ValueError(f"Cannot move directory '{p}' in a list of paths paired with destinations.")
+        super().mv(path1, path2, recursive=recursive, maxdepth=maxdepth, **kwargs)
 
     def cp_file(self, path1: str, path2: str, **kwargs: Any):
         """
