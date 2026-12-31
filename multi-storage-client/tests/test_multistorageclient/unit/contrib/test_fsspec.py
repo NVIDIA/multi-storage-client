@@ -261,7 +261,7 @@ def test_fsspec_rm_pattern_matching_object_and_prefix_with_same_name(path, remai
         config.setup_msc_config(config_dict={"profiles": {"data": temp_data_store.profile_config_dict()}})
         fs = msc.async_fs.MultiStorageAsyncFileSystem()
         fs.pipe({"data/a": b"x", "data/a/b": b"y"})
-        fs.rm(path, recursive=True, batch_size=batch_size)
+        fs.rm(path, recursive=True, batch_size=batch_size)  # type: ignore[ty:unknown-argument]
         assert fs.find("data/") == remaining
 
 
