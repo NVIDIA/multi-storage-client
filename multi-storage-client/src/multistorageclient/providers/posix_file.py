@@ -559,7 +559,7 @@ class PosixFileStorageProvider(BaseStorageProvider):
         if self._restrict_to_base_path:
             # Inventory traversal checks directory symlinks before descending into them.
             return super().glob(pattern, attribute_filter_expression)
-        pattern = self._prepend_base_path(pattern)
+        pattern = os.path.join(glob.escape(self._base_path), pattern.lstrip("/"))
         keys = list(glob.glob(pattern, recursive=True))
         if attribute_filter_expression:
             filtered_keys = []
