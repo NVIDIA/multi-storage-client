@@ -241,15 +241,13 @@ class LsAction(Action):
                 if args.show_attributes:
                     field_names = ["Last Modified", "Size", "Name", "Attributes"]
                     table = PrettyTable(field_names=field_names, max_width=100, valign="t")
-                    for field_name, alignment in zip(field_names, ["l", "r", "l", "l"]):
-                        table.align[field_name] = alignment
+                    table.align.update({"Last Modified": "l", "Size": "r", "Name": "l", "Attributes": "l"})
                     table.add_rows(table_data)
                     print(table)
                 else:
                     field_names = ["Last Modified", "Size", "Name"]
                     table = PrettyTable(field_names=field_names, max_width=100, valign="t")
-                    for field_name, alignment in zip(field_names, ["l", "r", "l"]):
-                        table.align[field_name] = alignment
+                    table.align.update({"Last Modified": "l", "Size": "r", "Name": "l"})
                     table.add_rows(table_data)
                     print(table)
 
