@@ -254,6 +254,16 @@ class ProducerThread(threading.Thread):
             if not self._is_download_staging_path(metadata.key, directory=metadata.type == "directory"):
                 yield metadata
 
+    def _drop_unpreserved_attributes(self, source_metadata: ObjectMetadata) -> ObjectMetadata:
+        """
+        Remove the custom attributes unless they are synced too.
+
+        Returns a copy: the metadata may be owned by the source's metadata provider and must not be mutated.
+        """
+        if self.preserve_source_attributes or source_metadata.metadata is None:
+            return source_metadata
+        return source_metadata.replace(metadata=None)
+
     def _create_source_iterator(self):
         """Create source iterator, honoring explicit files without staging exclusion.
 
@@ -281,9 +291,7 @@ class ProducerThread(threading.Thread):
                         if link_metadata is None:
                             continue
                         source_metadata = link_metadata.replace(metadata=source_metadata.metadata)
-                    if not self.preserve_source_attributes:
-                        source_metadata.metadata = None
-                    yield source_metadata
+                    yield self._drop_unpreserved_attributes(source_metadata)
                 except FileNotFoundError:
                     logger.warning(f"File in source_files not found at source: {source_file_path}")
                     continue
@@ -294,9 +302,7 @@ class ProducerThread(threading.Thread):
             self.source_path,
             show_attributes=self.preserve_source_attributes,
         ):
-            if not self.preserve_source_attributes:
-                source_metadata.metadata = None
-            yield source_metadata
+            yield self._drop_unpreserved_attributes(source_metadata)
 
     def run(self):
         try:
