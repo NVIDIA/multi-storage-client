@@ -1394,3 +1394,38 @@ def test_realpath_symlink_cycle_raises():
     provider = _make_manifest_provider(files)
     with pytest.raises(ValueError, match="cycle"):
         provider.realpath("a")
+
+
+def _manifest_profile(base_path: Path) -> dict:
+    return {
+        "storage_provider": {"type": "file", "options": {"base_path": str(base_path)}},
+        "metadata_provider": {
+            "type": "manifest",
+            "options": {"manifest_path": DEFAULT_MANIFEST_BASE_DIR, "writable": True, "allow_overwrites": True},
+        },
+    }
+
+
+@pytest.mark.parametrize("source_files", [None, ["file.txt"]])
+def test_sync_keeps_source_manifest_attributes(tmp_path: Path, source_files: list[str] | None):
+    config = {
+        "profiles": {
+            "source": _manifest_profile(tmp_path / "source"),
+            "target": {"storage_provider": {"type": "file", "options": {"base_path": str(tmp_path / "target")}}},
+        }
+    }
+    source = StorageClient(StorageClientConfig.from_dict(config, "source"))
+    target = StorageClient(StorageClientConfig.from_dict(config, "target"))
+    source.write("data/file.txt", b"1", attributes={"split": "train"})
+    source.commit_metadata()
+
+    target.sync_from(source, "data", "data", source_files=source_files)
+
+    assert target.read("data/file.txt") == b"1"
+    assert not target.info("data/file.txt").metadata
+    assert source.info("data/file.txt").metadata == {"split": "train"}
+
+    source.write("data/other.txt", b"2")
+    source.commit_metadata()
+    reader = StorageClient(StorageClientConfig.from_dict(config, "source"))
+    assert reader.info("data/file.txt").metadata == {"split": "train"}
