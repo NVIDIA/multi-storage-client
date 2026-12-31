@@ -408,6 +408,18 @@ def test_delete_recursive_with_broken_symlink(file_storage_config, tmp_path):
     assert not run.exists()
 
 
+@pytest.mark.parametrize("recursive", [True, False])
+def test_delete_recursive_or_not_removes_broken_symlink(file_storage_config, tmp_path, recursive):
+    link = tmp_path / "link"
+    link.symlink_to("missing")
+
+    msc.delete(str(link), recursive=recursive)
+
+    assert not os.path.lexists(link)
+    with pytest.raises(FileNotFoundError):
+        msc.delete(str(link), recursive=recursive)
+
+
 @pytest.mark.parametrize("suffix", ["", "/"])
 def test_delete_recursive_removes_symlink_and_keeps_target(file_storage_config, tmp_path, suffix):
     shared = tmp_path / "shared"

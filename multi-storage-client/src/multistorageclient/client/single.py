@@ -865,11 +865,18 @@ class SingleStorageClient(AbstractStorageClient):
         Deletes an object at the specified path.
 
         :param path: The logical path of the object or directory to delete.
-        :param recursive: Whether to delete objects in the path recursively. POSIX profiles without a
-            metadata provider remove symlinks and do not follow them in the source profile.
+        :param recursive: Whether to delete objects in the path recursively. On POSIX profiles without a metadata
+            provider, symlinks are removed and not followed. This does not apply to replicas.
         """
         self._ensure_writable()
-        obj_metadata = self.info(path)
+        try:
+            obj_metadata = self.info(path)
+        except FileNotFoundError:
+            # Replicas can hold copies of the files behind the link, which cannot be listed anymore.
+            if self._replica_manager or not self._is_broken_symlink(path):
+                raise
+            cast(PosixFileStorageProvider, self._storage_provider).rmtree(path)
+            return
         is_dir = obj_metadata and obj_metadata.type == "directory"
         is_file = obj_metadata and obj_metadata.type == "file"
         if recursive and is_dir:
@@ -891,11 +898,14 @@ class SingleStorageClient(AbstractStorageClient):
             # TODO: Notify metadata provider of the changes.
             if self._is_posix_file_storage_provider():
                 posix_storage_provider = cast(PosixFileStorageProvider, self._storage_provider)
-                posix_storage_provider.rmtree(path)
-                if self._replica_manager:
-                    # The sync above skips links, but replicas can hold copies of the files behind them.
-                    for key in linked_keys:
-                        self._replica_manager.delete_from_replicas(key)
+                try:
+                    posix_storage_provider.rmtree(path)
+                finally:
+                    if self._replica_manager:
+                        # The sync above skips links, but replicas can hold copies of the files behind them.
+                        for key in linked_keys:
+                            if not self.is_file(key):
+                                self._replica_manager.delete_from_replicas(key)
             return
         else:
             # 1) If path is a file: delete the file
@@ -1232,6 +1242,13 @@ class SingleStorageClient(AbstractStorageClient):
         self._ensure_path_export_allowed()
         realpath = self._metadata_provider.realpath(path).physical_path if self._metadata_provider else path
         return cast(PosixFileStorageProvider, self._storage_provider)._prepend_base_path(realpath)
+
+    def _is_broken_symlink(self, path: str) -> bool:
+        """Whether the path is a symlink to a missing target, on POSIX storage without a metadata provider."""
+        if self._metadata_provider or not self._is_posix_file_storage_provider():
+            return False
+        physical_path = cast(PosixFileStorageProvider, self._storage_provider)._prepend_base_path(path)
+        return os.path.islink(physical_path) and not os.path.exists(physical_path)
 
     def is_file(self, path: str) -> bool:
         """

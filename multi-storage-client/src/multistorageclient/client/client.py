@@ -443,7 +443,8 @@ class StorageClient(AbstractStorageClient):
         Delete a file or directory at the specified path.
 
         :param path: The logical path of the object to delete.
-        :param recursive: When True, delete directory and all its contents recursively.
+        :param recursive: When True, delete directory and all its contents recursively. On POSIX profiles without a
+            metadata provider, symlinks are removed and not followed. This does not apply to replicas.
         :raises FileNotFoundError: If the file or directory does not exist.
         :raises NotImplementedError: If delete operations are not supported (e.g., CompositeStorageClient).
         """

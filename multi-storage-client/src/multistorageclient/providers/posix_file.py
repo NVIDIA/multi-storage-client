@@ -583,6 +583,7 @@ class PosixFileStorageProvider(BaseStorageProvider):
     def rmtree(self, path: str) -> None:
         path = self._prepend_base_path(path)
         link_path = path.rstrip("/")
+        # A base path can be a link too. Deleting the root of a profile must not remove that link.
         if os.path.islink(link_path) and link_path != self._base_path.rstrip("/"):
             os.unlink(link_path)
         else:

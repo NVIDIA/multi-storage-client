@@ -14,6 +14,7 @@
 # limitations under the License.
 
 
+import contextlib
 import glob
 import os
 import tempfile
@@ -192,6 +193,23 @@ def test_make_symlink_directory_target():
         metadata = provider.get_object_metadata("link_dir")
         assert metadata.type == "directory"
         assert metadata.symlink_target is None
+
+
+def test_rmtree_keeps_symlinked_base_path(tmp_path):
+    """Deleting the root of a profile must not remove the link that is its base path."""
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "file.bin").write_bytes(b"data")
+    base_path = tmp_path / "base"
+    base_path.symlink_to("data")
+    provider = PosixFileStorageProvider(base_path=str(base_path))
+
+    # Linux raises after emptying the directory. macOS removes the directory and does not raise.
+    with contextlib.suppress(OSError):
+        provider.rmtree("")
+
+    assert base_path.is_symlink()
+    assert not (data / "file.bin").exists()
 
 
 def test_list_objects_with_paths():
