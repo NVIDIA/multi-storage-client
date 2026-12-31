@@ -112,6 +112,18 @@ def test_expand_env_vars_keeps_dollar_signs_in_values(monkeypatch: pytest.Monkey
         expand_env_vars("$SECRET-$word")
 
 
+def test_expand_env_vars_with_dollar_sign_in_name(monkeypatch: pytest.MonkeyPatch):
+    """The name in a braced reference can end with a dollar sign."""
+    monkeypatch.setenv("NAME", "other")
+    monkeypatch.delenv("NAME$", raising=False)
+    with pytest.raises(ValueError, match="Unresolved environment variables"):
+        expand_env_vars("${NAME$}")
+
+    monkeypatch.setenv("NAME$", "value")
+    monkeypatch.delenv("NAME")
+    assert expand_env_vars("${NAME$}") == "value"
+
+
 def test_extract_prefix_from_glob():
     assert extract_prefix_from_glob("bucket/prefix1/**/*.txt") == "bucket/prefix1"
     assert extract_prefix_from_glob("bucket/prefix1/subprefix2/*my_file") == "bucket/prefix1/subprefix2"

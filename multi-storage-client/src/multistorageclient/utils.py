@@ -287,8 +287,8 @@ def expand_env_vars(data: Any) -> Any:
     elif isinstance(data, list):
         return [expand_env_vars(element) for element in data]
     elif isinstance(data, str):
-        references = re.findall(r"\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*", data)
-        unresolved_vars = [reference for reference in references if reference.strip("${}") not in os.environ]
+        references = re.finditer(r"\$\{([^}]+)\}|\$([A-Za-z_][A-Za-z0-9_]*)", data)
+        unresolved_vars = [match[0] for match in references if (match[1] or match[2]) not in os.environ]
         if unresolved_vars:
             raise ValueError(f"Unresolved environment variables {unresolved_vars} in '{data}'")
         return os.path.expandvars(data)
