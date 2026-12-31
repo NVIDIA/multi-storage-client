@@ -165,6 +165,7 @@ def test_range_read_handles_eof_in_concurrently_published_whole_file(tmp_path, s
 def test_range_read_ignores_chunks_cached_with_other_cache_line_size(
     tmp_path, monkeypatch, old_cache_line_size, new_cache_line_size, unsupported_xattrs
 ):
+    """Keep ranges and warm hits correct across line sizes, with or without xattrs."""
     if unsupported_xattrs:
 
         def no_xattrs(*args, **kwargs):
@@ -194,6 +195,7 @@ def test_range_read_ignores_chunks_cached_with_other_cache_line_size(
 
 
 def test_cache_line_size_concurrent_reads(tmp_path):
+    """Keep overlapping readers with different line sizes isolated."""
     data = bytes(range(251)) * (6 * 1024**2 // 251 + 1)
     provider = RangeAwareStorageProvider(data)
     large = _cache_manager(tmp_path, "2M")
@@ -231,6 +233,7 @@ def test_cache_line_size_concurrent_reads(tmp_path):
 
 
 def test_cache_line_size_legacy_chunk_is_a_miss(tmp_path):
+    """Refetch legacy chunks of unknown line size under the new key."""
     data = bytes(range(251)) * (6 * 1024**2 // 251 + 1)
     cache = _cache_manager(tmp_path, "1M")
     provider = RangeAwareStorageProvider(data)
@@ -249,6 +252,7 @@ def test_cache_line_size_legacy_chunk_is_a_miss(tmp_path):
 
 @pytest.mark.parametrize("unsupported_xattrs", [False, True])
 def test_cache_line_size_chunk_zero_promotion(tmp_path, monkeypatch, unsupported_xattrs):
+    """Reuse a promoted complete file across cache line sizes."""
     if unsupported_xattrs:
 
         def no_xattrs(*args, **kwargs):
@@ -270,6 +274,7 @@ def test_cache_line_size_chunk_zero_promotion(tmp_path, monkeypatch, unsupported
 
 
 def test_cache_line_size_normalized_key(tmp_path):
+    """Share chunks for equivalent configured line sizes."""
     data = bytes(range(251)) * (3 * 1024**2 // 251 + 1)
     provider = RangeAwareStorageProvider(data)
     first = _cache_manager(tmp_path, "1M")
