@@ -607,6 +607,37 @@ def test_storage_client_delete_with_multiple_replicas() -> None:
         assert not replica2_client.is_file(test_file_path), f"File {test_file_path} should be deleted from replica2"
 
 
+def test_recursive_delete_with_symlink_and_replica() -> None:
+    """Keep the link target in the origin, and delete the copies made through the link from the replica."""
+    with (
+        tempdatastore.TemporaryPOSIXDirectory() as origin_store,
+        tempdatastore.TemporaryPOSIXDirectory() as replica_store,
+    ):
+        config = create_basic_replica_config(origin_store, replica_store)
+        origin_client, replica_aware_client = create_test_clients(config)
+        replica_client = replica_aware_client.replicas[0]
+
+        origin_client.write("shared/kept.bin", b"kept")
+        origin_client.write("run/own.bin", b"own")
+        origin_client.make_symlink("run/link", "shared")
+        origin_client.make_symlink("run/file-link.bin", "run/own.bin")
+        replica_aware_client.sync_replicas("", execution_mode=ExecutionMode.LOCAL)
+        assert replica_client.is_file("run/link/kept.bin")
+
+        replica_client.write("run/replica-only.bin", b"replica only")
+
+        replica_aware_client.delete("run", recursive=True)
+
+        assert replica_client.is_file("run/replica-only.bin")
+        for client in (origin_client, replica_client):
+            assert client.read("shared/kept.bin") == b"kept"
+            assert not client.is_file("run/own.bin")
+            assert not client.is_file("run/link/kept.bin")
+            file_link = client.get_posix_path("run/file-link.bin")
+            assert file_link is not None
+            assert not os.path.lexists(file_link)
+
+
 def test_read_only_replica_serves_reads_without_upload_or_delete(caplog: pytest.LogCaptureFixture) -> None:
     """Read from a read-only replica without uploading to or deleting from it."""
     with (

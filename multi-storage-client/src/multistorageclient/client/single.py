@@ -865,13 +865,18 @@ class SingleStorageClient(AbstractStorageClient):
         Deletes an object at the specified path.
 
         :param path: The logical path of the object or directory to delete.
-        :param recursive: Whether to delete objects in the path recursively.
+        :param recursive: Whether to delete objects in the path recursively. POSIX profiles without a
+            metadata provider remove symlinks and do not follow them in the source profile.
         """
         self._ensure_writable()
         obj_metadata = self.info(path)
         is_dir = obj_metadata and obj_metadata.type == "directory"
         is_file = obj_metadata and obj_metadata.type == "file"
         if recursive and is_dir:
+            linked_keys: list[str] = []
+            if self._replica_manager and self._is_posix_file_storage_provider():
+                own_keys = {obj.key for obj in self.list_recursive(path, symlink_handling=SymlinkHandling.SKIP)}
+                linked_keys = [obj.key for obj in self.list_recursive(path) if obj.key not in own_keys]
             self.sync_from(
                 cast(AbstractStorageClient, NullStorageClient()),
                 path,
@@ -880,12 +885,17 @@ class SingleStorageClient(AbstractStorageClient):
                 ignore_hidden=False,
                 num_worker_processes=1,
                 description="Deleting",
+                symlink_handling=SymlinkHandling.SKIP,
             )
             # If this is a posix storage provider, we need to also delete remaining directory stubs.
             # TODO: Notify metadata provider of the changes.
             if self._is_posix_file_storage_provider():
                 posix_storage_provider = cast(PosixFileStorageProvider, self._storage_provider)
                 posix_storage_provider.rmtree(path)
+                if self._replica_manager:
+                    # The sync above skips links, but replicas can hold copies of the files behind them.
+                    for key in linked_keys:
+                        self._replica_manager.delete_from_replicas(key)
             return
         else:
             # 1) If path is a file: delete the file

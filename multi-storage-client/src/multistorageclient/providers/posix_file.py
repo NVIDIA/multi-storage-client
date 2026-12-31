@@ -582,4 +582,8 @@ class PosixFileStorageProvider(BaseStorageProvider):
 
     def rmtree(self, path: str) -> None:
         path = self._prepend_base_path(path)
-        shutil.rmtree(path)
+        link_path = path.rstrip("/")
+        if os.path.islink(link_path) and link_path != self._base_path.rstrip("/"):
+            os.unlink(link_path)
+        else:
+            shutil.rmtree(path)
