@@ -2090,6 +2090,34 @@ def test_purge_factor_does_not_require_experimental_feature():
         assert config.cache_config.eviction_policy.purge_factor == 50
 
 
+def test_eviction_policy_without_policy_uses_fifo():
+    """Test that eviction_policy settings without a policy keep the default FIFO policy."""
+    with tempdatastore.TemporaryPOSIXDirectory() as temp_data_store:
+        profile = "data"
+        config_dict = {
+            "profiles": {
+                profile: {
+                    **temp_data_store.profile_config_dict(),
+                    "caching_enabled": True,
+                }
+            },
+            "cache": {
+                "size": "10M",
+                "cache_line_size": "1M",
+                "eviction_policy": {
+                    "refresh_interval": 60,
+                    "purge_factor": 20,
+                },
+            },
+        }
+
+        config = StorageClientConfig.from_dict(config_dict=config_dict, profile=profile)
+        assert config.cache_config is not None
+        assert config.cache_config.eviction_policy.policy == "fifo"
+        assert config.cache_config.eviction_policy.refresh_interval == 60
+        assert config.cache_config.eviction_policy.purge_factor == 20
+
+
 def test_mru_and_purge_factor_do_not_require_experimental_features():
     """Test that MRU and purge_factor can be used together without feature flags."""
     with tempdatastore.TemporaryPOSIXDirectory() as temp_data_store:

@@ -1150,7 +1150,7 @@ class StorageClientConfigLoader:
 
             # Initialize eviction policy
             if "eviction_policy" in cache_dict:
-                policy = cache_dict["eviction_policy"]["policy"].lower()
+                policy = cache_dict["eviction_policy"].get("policy", "fifo").lower()
                 purge_factor = cache_dict["eviction_policy"].get("purge_factor", 0)
                 eviction_policy = EvictionPolicyConfig(
                     policy=policy,
