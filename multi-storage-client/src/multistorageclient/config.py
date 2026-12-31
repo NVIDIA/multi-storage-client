@@ -676,8 +676,13 @@ class StorageClientConfigLoader:
         :param provider_bundle: Optional pre-built :py:class:`multistorageclient.types.ProviderBundle` or :py:class:`multistorageclient.types.ProviderBundleV2`, takes precedence over ``config_dict``.
         :param telemetry_provider: A function that provides a telemetry instance. The function must be defined at the top level of a module to work with pickling.
         """
-        # Interpolates all environment variables into actual values.
-        config_dict = expand_env_vars(config_dict)
+        if isinstance(config_dict, ImmutableDict):
+            # Already resolved, e.g. for a replica or after unpickling. Expanding it again would treat a "$" in the
+            # value of an environment variable as another reference.
+            config_dict = copy.deepcopy(config_dict)
+        else:
+            # Interpolates all environment variables into actual values.
+            config_dict = expand_env_vars(config_dict)
         self._resolved_config_dict = ImmutableDict(config_dict)
         self._usage_config = config_dict.get("usage")
 
@@ -1433,10 +1438,14 @@ class StorageClientConfig:
             raise ValueError("Metadata autocommit is not supported for a read-only reference.")
         # A persistent cache hit could bypass a bound provider's revocation check.
         bound_profile = {**profiles[profile], "caching_enabled": False}
+        is_resolved = isinstance(config_dict, ImmutableDict)
         config_dict = {**config_dict, "profiles": {**profiles, profile: bound_profile}}
         config_dict.pop("cache", None)
         config = StorageClientConfig.from_dict(
-            config_dict, profile, skip_validation=True, telemetry_provider=telemetry_provider
+            ImmutableDict(config_dict) if is_resolved else config_dict,
+            profile,
+            skip_validation=True,
+            telemetry_provider=telemetry_provider,
         )
         config._set_reference(binding_profile or profile, canonical_root_url, access_scope, route)
         return config
