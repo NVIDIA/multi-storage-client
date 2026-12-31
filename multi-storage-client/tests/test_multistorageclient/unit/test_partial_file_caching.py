@@ -86,13 +86,13 @@ def test_partial_file_caching_range_read() -> None:
         )
 
         # Verify that only the first chunk (1MB) was downloaded to cache
-        # The chunk should be stored as .file_0.bin#chunk0
+        # The chunk should be stored as .file_0.bin#chunk-1048576-0
         cache_dir = config["cache"]["location"]
         cache_profile_dir = os.path.join(cache_dir, "origin")
         # The cache path mirrors the file structure
         file_dir = os.path.join(cache_profile_dir, os.path.dirname(test_file_path))
         base_name = os.path.basename(test_file_path)
-        chunk_path = os.path.join(file_dir, f".{base_name}#chunk0")
+        chunk_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-0")
 
         # Check that the chunk file exists and is 1MB
         assert os.path.exists(chunk_path), f"Chunk file {chunk_path} should exist"
@@ -101,7 +101,7 @@ def test_partial_file_caching_range_read() -> None:
 
         # Verify that no other chunks were downloaded (chunk1, chunk2, chunk3 should not exist)
         for chunk_idx in [1, 2, 3]:
-            other_chunk_path = os.path.join(file_dir, f".{base_name}#chunk{chunk_idx}")
+            other_chunk_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-{chunk_idx}")
             assert not os.path.exists(other_chunk_path), f"Chunk {chunk_idx} should not exist yet"
 
         # Test another range read that spans two chunks
@@ -118,14 +118,14 @@ def test_partial_file_caching_range_read() -> None:
         )
 
         # Verify that both chunk 0 and chunk 1 now exist
-        chunk1_path = os.path.join(file_dir, f".{base_name}#chunk1")
+        chunk1_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-1")
         assert os.path.exists(chunk1_path), "Chunk 1 should exist after spanning read"
         chunk1_size = os.path.getsize(chunk1_path)
         assert chunk1_size == 1024 * 1024, f"Chunk 1 size should be 1MB, got {chunk1_size} bytes"
 
         # Verify chunk 2 and 3 still don't exist
         for chunk_idx in [2, 3]:
-            other_chunk_path = os.path.join(file_dir, f".{base_name}#chunk{chunk_idx}")
+            other_chunk_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-{chunk_idx}")
             assert not os.path.exists(other_chunk_path), f"Chunk {chunk_idx} should not exist yet"
 
 
@@ -160,7 +160,7 @@ def test_partial_file_caching_without_source_version() -> None:
         cache_profile_dir = os.path.join(cache_dir, "origin")
         file_dir = os.path.join(cache_profile_dir, os.path.dirname(file_path))
         base_name = os.path.basename(file_path)
-        chunk_path = os.path.join(file_dir, f".{base_name}#chunk0")
+        chunk_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-0")
         full_cache_path = os.path.join(file_dir, base_name)
 
         # When size=None, chunk 0 gets renamed to the original file name
@@ -244,7 +244,7 @@ def test_partial_file_caching_repeated_reads() -> None:
         cache_profile_dir = os.path.join(cache_dir, "origin")
         file_dir = os.path.join(cache_profile_dir, os.path.dirname(file_path))
         base_name = os.path.basename(file_path)
-        chunk_path = os.path.join(file_dir, f".{base_name}#chunk0")
+        chunk_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-0")
         assert os.path.exists(chunk_path), "Chunk should exist after first read"
 
 
@@ -276,7 +276,7 @@ def test_partial_file_caching_different_files() -> None:
         for file_path, _ in test_files:
             file_dir = os.path.join(cache_profile_dir, os.path.dirname(file_path))
             base_name = os.path.basename(file_path)
-            chunk_path = os.path.join(file_dir, f".{base_name}#chunk0")
+            chunk_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-0")
             assert os.path.exists(chunk_path), f"Chunk should exist for {file_path}"
 
 
@@ -327,8 +327,8 @@ def test_partial_file_caching_large_chunk_size() -> None:
         base_name = os.path.basename(file_path)
 
         # Should have chunk0 and chunk1
-        chunk0_path = os.path.join(file_dir, f".{base_name}#chunk0")
-        chunk1_path = os.path.join(file_dir, f".{base_name}#chunk1")
+        chunk0_path = os.path.join(file_dir, f".{base_name}#chunk-2097152-0")
+        chunk1_path = os.path.join(file_dir, f".{base_name}#chunk-2097152-1")
 
         assert os.path.exists(chunk0_path), "Chunk 0 should exist"
         assert os.path.exists(chunk1_path), "Chunk 1 should exist"
@@ -392,7 +392,7 @@ def test_partial_file_caching_chunk_invalidation() -> None:
         file_dir = os.path.join(cache_profile_dir, os.path.dirname(file_path))
         base_name = os.path.basename(file_path)
 
-        chunk0_path = os.path.join(file_dir, f".{base_name}#chunk0")
+        chunk0_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-0")
         assert os.path.exists(chunk0_path), "Chunk 0 should exist after first read"
 
         # Verify chunk0 has version1 etag
@@ -422,7 +422,7 @@ def test_partial_file_caching_chunk_invalidation() -> None:
         assert chunk_etag_after == etag_v2, f"Chunk should have version2 etag, got {chunk_etag_after}"
 
         # Verify chunk1 exists with version2
-        chunk1_path = os.path.join(file_dir, f".{base_name}#chunk1")
+        chunk1_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-1")
         assert os.path.exists(chunk1_path), "Chunk 1 should exist after second read"
         chunk1_etag = _xattr.getxattr(chunk1_path, "user.etag").decode("utf-8")
         assert chunk1_etag == etag_v2, f"Chunk 1 should have version2 etag, got {chunk1_etag}"
@@ -482,8 +482,8 @@ def test_partial_file_caching_cleanup() -> None:
         file_dir = os.path.join(cache_profile_dir, os.path.dirname(file_path))
         base_name = os.path.basename(file_path)
 
-        chunk0_path = os.path.join(file_dir, f".{base_name}#chunk0")
-        chunk1_path = os.path.join(file_dir, f".{base_name}#chunk1")
+        chunk0_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-0")
+        chunk1_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-1")
 
         assert os.path.exists(chunk0_path), "Chunk 0 should exist after first read"
         assert os.path.exists(chunk1_path), "Chunk 1 should exist after second read"
@@ -519,7 +519,7 @@ def test_partial_file_caching_cleanup() -> None:
         assert os.path.exists(chunk1_path), "Chunk 1 should remain (within cache size limit)"
 
         # Verify the new chunk was also created
-        chunk2_path = os.path.join(file_dir, f".{base_name}#chunk2")
+        chunk2_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-2")
         assert os.path.exists(chunk2_path), "Chunk 2 should exist after third read"
 
 
@@ -559,9 +559,9 @@ def test_partial_file_caching_full_file_optimization() -> None:
         )
 
         # Verify that NO chunks were created (since we used the full cached file)
-        chunk0_path = os.path.join(file_dir, f".{base_name}#chunk0")
-        chunk1_path = os.path.join(file_dir, f".{base_name}#chunk1")
-        chunk2_path = os.path.join(file_dir, f".{base_name}#chunk2")
+        chunk0_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-0")
+        chunk1_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-1")
+        chunk2_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-2")
 
         assert not os.path.exists(chunk0_path), "Chunk 0 should NOT exist (used full cached file)"
         assert not os.path.exists(chunk1_path), "Chunk 1 should NOT exist (used full cached file)"
@@ -636,9 +636,9 @@ def test_partial_file_caching_full_file_read_optimization() -> None:
         assert cached_file_size == file_size, f"Expected cached file size {file_size}, got {cached_file_size}"
 
         # Verify that NO chunks were created (since we cached the whole file)
-        chunk0_path = os.path.join(file_dir, f".{base_name}#chunk0")
-        chunk1_path = os.path.join(file_dir, f".{base_name}#chunk1")
-        chunk2_path = os.path.join(file_dir, f".{base_name}#chunk2")
+        chunk0_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-0")
+        chunk1_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-1")
+        chunk2_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-2")
 
         assert not os.path.exists(chunk0_path), "Chunk 0 should NOT exist (whole file cached instead)"
         assert not os.path.exists(chunk1_path), "Chunk 1 should NOT exist (whole file cached instead)"
@@ -689,9 +689,9 @@ def test_partial_file_caching_full_file_read_optimization_with_source_version_di
         assert full_content == test_content, "Full file read content mismatch"
 
         # Verify that chunks are used (optimization doesn't apply when version checking is disabled)
-        chunk0_path = os.path.join(file_dir, f".{base_name}#chunk0")
-        chunk1_path = os.path.join(file_dir, f".{base_name}#chunk1")
-        chunk2_path = os.path.join(file_dir, f".{base_name}#chunk2")
+        chunk0_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-0")
+        chunk1_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-1")
+        chunk2_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-2")
         assert os.path.exists(chunk0_path), "Chunk 0 should exist (chunking used when version checking disabled)"
         assert os.path.exists(chunk1_path), "Chunk 1 should exist"
         assert os.path.exists(chunk2_path), "Chunk 2 should exist"
@@ -793,7 +793,7 @@ def test_partial_file_caching_3mb_file_1mb_read():
         origin_dir = os.path.join(cache_dir, "origin")
 
         # Check if chunk0 was created (chunks are stored directly in origin directory)
-        chunk0_path = os.path.join(origin_dir, f".{test_file_path}#chunk0")
+        chunk0_path = os.path.join(origin_dir, f".{test_file_path}#chunk-1048576-0")
 
         assert os.path.exists(chunk0_path), "Chunk 0 should be created in cache"
 
@@ -835,7 +835,7 @@ def test_open_inherits_prefetch_file_false_from_cache_config():
         assert data == test_content[: 1024 * 1024]
 
         origin_dir = os.path.join(cache_dir, "origin")
-        chunk0_path = os.path.join(origin_dir, f".{test_file_path}#chunk0")
+        chunk0_path = os.path.join(origin_dir, f".{test_file_path}#chunk-1048576-0")
         full_cache_path = os.path.join(origin_dir, test_file_path)
 
         assert os.path.exists(chunk0_path), "Chunk 0 should be created when prefetch_file is inherited as false"
@@ -861,7 +861,7 @@ def test_open_explicit_prefetch_file_true_overrides_cache_config():
         assert data == test_content[: 1024 * 1024]
 
         origin_dir = os.path.join(cache_dir, "origin")
-        chunk0_path = os.path.join(origin_dir, f".{test_file_path}#chunk0")
+        chunk0_path = os.path.join(origin_dir, f".{test_file_path}#chunk-1048576-0")
         full_cache_path = os.path.join(origin_dir, test_file_path)
 
         assert os.path.exists(full_cache_path), "Full file should be cached when explicitly prefetching"
@@ -915,7 +915,7 @@ def test_chunk_download_lock_file_cleanup():
         # Check that chunk files were created
         file_dir = os.path.join(cache_dir, os.path.dirname(file_path))
         base_name = os.path.basename(file_path)
-        chunk0_path = os.path.join(file_dir, f".{base_name}#chunk0")
+        chunk0_path = os.path.join(file_dir, f".{base_name}#chunk-1048576-0")
         assert os.path.exists(chunk0_path), "Chunk 0 should exist after range read"
 
         # Verify that NO lock files remain after chunk download completes
@@ -923,7 +923,7 @@ def test_chunk_download_lock_file_cleanup():
         assert len(lock_files) == 0, f"Expected no lock files after chunk download, found: {lock_files}"
 
         # Specifically check that the chunk lock file doesn't exist
-        chunk_lock_path = os.path.join(file_dir, f".{base_name}#chunk0.lock")
+        chunk_lock_path = os.path.join(file_dir, f"..{base_name}#chunk-1048576-0.lock")
         assert not os.path.exists(chunk_lock_path), "Chunk lock file should be automatically cleaned up"
 
 
@@ -976,7 +976,7 @@ def test_cache_directory_structure():
 
         # Check the cache directory structure
         expected_chunk_path = os.path.join(
-            cache_dir, os.path.dirname(file_path), f".{os.path.basename(file_path)}#chunk0"
+            cache_dir, os.path.dirname(file_path), f".{os.path.basename(file_path)}#chunk-1048576-0"
         )
 
         # Verify the expected cache structure exists

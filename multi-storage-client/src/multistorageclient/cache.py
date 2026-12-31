@@ -153,8 +153,7 @@ class CacheManager:
         except OSError:
             pass
 
-        lock_name = f".{os.path.basename(abs_path)}.lock"
-        lock_path = os.path.join(os.path.dirname(abs_path), lock_name)
+        lock_path = self._get_lock_path(abs_path)
         try:
             os.unlink(lock_path)
         except OSError:
@@ -434,15 +433,14 @@ class CacheManager:
 
         return False
 
+    @staticmethod
+    def _get_lock_path(cache_path: str) -> str:
+        return os.path.join(os.path.dirname(cache_path), f".{os.path.basename(cache_path)}.lock")
+
     def acquire_lock(self, key: str) -> BaseFileLock:
         """Create a FileLock object for a given key."""
         cache_path = self._get_cache_file_path(key)
-        file_dir = os.path.dirname(cache_path)
-
-        # Create lock file in the same directory as the file
-        lock_name = f".{os.path.basename(cache_path)}.lock"
-        lock_file = os.path.join(file_dir, lock_name)
-        return FileLock(lock_file, timeout=self.DEFAULT_FILE_LOCK_TIMEOUT)
+        return FileLock(self._get_lock_path(cache_path), timeout=self.DEFAULT_FILE_LOCK_TIMEOUT)
 
     def _make_writable(self, file: str | int) -> None:
         """Make file writable by owner while keeping it readable by all.
@@ -531,8 +529,8 @@ class CacheManager:
     def _get_chunk_path(self, cache_path: str, chunk_idx: int) -> str:
         """Get the path for a chunk file.
 
-        Constructs the path for a specific chunk file using the pattern '.{base}#chunk{idx}'
-        where base is the original file name and idx is the chunk index.
+        Constructs '.{base}#chunk-{size}-{idx}' using the normalized line size
+        in bytes so different byte ranges never share a chunk path.
 
         :param cache_path: The base cache path for the original file
         :param chunk_idx: The index of the chunk (0-based)
@@ -540,7 +538,7 @@ class CacheManager:
         """
         cache_dir = os.path.dirname(cache_path)
         base_name = os.path.basename(cache_path)
-        return os.path.join(cache_dir, f".{base_name}#chunk{chunk_idx}")
+        return os.path.join(cache_dir, f".{base_name}#chunk-{self._cache_line_size}-{chunk_idx}")
 
     def _download_missing_chunks(
         self,
@@ -566,8 +564,7 @@ class CacheManager:
         downloaded = set()
         for chunk_idx in chunks_to_download:
             chunk_path = self._get_chunk_path(cache_path, chunk_idx)
-            chunk_lock_key = f"{cache_path}#chunk{chunk_idx}"
-            with self.acquire_lock(os.path.relpath(chunk_lock_key, self._get_cache_dir())):
+            with self.acquire_lock(os.path.relpath(chunk_path, self._get_cache_dir())):
                 if os.path.exists(chunk_path):
                     continue
 
@@ -587,7 +584,7 @@ class CacheManager:
                     source_version,
                     source_size,
                 )
-                self._cleanup_lock_file(chunk_lock_key)
+                self._cleanup_lock_file(chunk_path)
                 downloaded.add(chunk_idx)
         return downloaded
 
@@ -615,7 +612,7 @@ class CacheManager:
         if not os.path.exists(chunk_path):
             return False
 
-        # If no metadata to validate, chunk is valid if it exists
+        # The chunk path already identifies its cache line size.
         if not source_version:
             return True
 
@@ -790,12 +787,12 @@ class CacheManager:
             # Regular chunk file
             self._update_access_time(chunk_path)
 
-    def _cleanup_lock_file(self, lock_key: str) -> None:
+    def _cleanup_lock_file(self, cache_path: str) -> None:
         """Clean up lock file after chunk operations.
-        :param lock_key: The key for the lock file
+        :param cache_path: The chunk path used to derive the lock file
         """
         try:
-            lock_file_path = os.path.join(os.path.dirname(lock_key), f".{os.path.basename(lock_key)}.lock")
+            lock_file_path = self._get_lock_path(cache_path)
             if os.path.exists(lock_file_path):
                 os.unlink(lock_file_path)
         except OSError:
