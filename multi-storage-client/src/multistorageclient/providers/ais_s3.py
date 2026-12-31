@@ -140,3 +140,6 @@ class AIStoreS3StorageProvider(S3StorageProvider):
             if credentials.token:
                 # Replace the Authorization header with the JWT Bearer token
                 request.headers["Authorization"] = f"Bearer {credentials.token}"
+
+    def _create_if_absent_args(self) -> dict[str, Any] | None:
+        return None  # The S3-compatible API is not known to enforce If-None-Match.

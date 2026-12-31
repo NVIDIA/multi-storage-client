@@ -84,8 +84,69 @@ Manifest loading accepts both Python ``bytes`` and Rust buffers. The JSON index 
 directly from the buffer, so manifests can be read with the Rust client enabled.
 
 If writing a manifest part or index fails, the provider keeps the previous committed view and all pending changes.
+With S3, OCI and Google Cloud Storage, that holds until the commit is made (see `Concurrent Writers`_).
 To retry without restaging the changes, call ``client.commit_metadata()`` on the same client.
 If you use the provider directly, call ``commit_updates()`` on the same provider.
+
+Concurrent Writers
+------------------
+
+With S3, OCI and Google Cloud Storage manifest storage, committing uses create-only writes, so writers that commit at
+the same time do not silently lose each other's changes. **Every other storage provider is for a single writer only**: if two
+writers commit, one of them can lose its changes without an error. That includes ``gcs_s3``, ``ais_s3`` and ``s8k``.
+
+If another writer committed since this one loaded the manifest, ``commit_metadata`` raises
+``PreconditionFailedError``. The changes stay pending, and the client now shows the newest manifest. Calling
+``commit_metadata`` again applies the pending changes to it, also to files that both writers changed. If ``allow_overwrites``
+is ``false``, it raises ``FileExistsError`` instead of replacing another writer's file. That error names the additions it
+drops; the other changes stay pending for the next ``commit_metadata``.
+
+To have the provider apply the changes to the newest manifest by itself, set ``retry_on_conflict``. It still raises
+``PreconditionFailedError`` if both writers changed the same file in different ways. After 16 failed attempts, it raises that error too.
+
+.. code-block:: yaml
+   :caption: Several writers that change different files.
+
+   metadata_provider:
+     type: manifest
+     options:
+       manifest_path: my-dataset
+       writable: true
+       retry_on_conflict: true
+
+With ``autocommit`` and several writers, set it too, so that changes to different files are not reported as errors. Any
+error still stops the periodic commits, and one at exit can lose the changes.
+
+Each commit creates a small record, ``.msc_manifests/msc_manifest_commit_<hash>.json``, and then writes the manifest.
+The commit is made once the record exists. If writing the manifest index then fails, ``commit_metadata`` still raises, but
+the changes are no longer pending: they become visible when the same writer commits again or when another writer next
+tries to commit changes.
+
+To roll back, publish the older manifest as a new version. Do not delete newer manifests or records: the next commit would
+restore them or fail. The older manifest's objects must still be there, unchanged.
+
+.. code-block:: python
+
+   older = ManifestMetadataProvider(storage_provider, "my-dataset/.msc_manifests/<version>/msc_manifest_index.json")
+   newest = ManifestMetadataProvider(storage_provider, "my-dataset", writable=True, allow_overwrites=True)
+   for entry in newest.list_objects(""):
+       newest.remove_file(entry.key)
+   for entry in older.list_objects(""):
+       newest.add_file(entry.key, entry)
+   newest.commit_updates()
+
+If this raises an error, run all of it again. Only calling ``commit_updates`` again would keep what others committed.
+
+Limits:
+
+* Only the manifest is protected: writers that upload different data to the same object path still overwrite each
+  other's object.
+* Writers that run an earlier release, or that reach the same storage through another provider such as ``gcs_s3``,
+  create no records. Upgrade all writers of a manifest together and let them use the same provider.
+* With an S3-compatible service that ignores or does not support ``If-None-Match``, use a single writer.
+* On S3, writers need ``s3:ListBucket``. Without it, S3 answers 403 instead of 404 for a record that does not exist, and
+  the commit fails with ``PermissionError``.
+* A failed or interrupted commit can leave an unused manifest part behind.
 
 Generating Manifests
 --------------------

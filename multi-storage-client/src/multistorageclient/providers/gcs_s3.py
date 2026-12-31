@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from typing import Any
+
 from .s3 import S3StorageProvider
 
 PROVIDER = "gcs_s3"
@@ -45,3 +47,6 @@ class GoogleS3StorageProvider(S3StorageProvider):
                 self._delete_object(path)
             except FileNotFoundError:
                 continue
+
+    def _create_if_absent_args(self) -> dict[str, Any] | None:
+        return None  # The S3-compatible API is not known to enforce If-None-Match.

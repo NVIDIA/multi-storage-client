@@ -735,6 +735,17 @@ class BaseStorageProvider(StorageProvider):
 
         return provider_attributes
 
+    def _create_if_absent_args(self) -> dict[str, Any] | None:
+        """
+        Arguments for :py:meth:`put_object` that make it create the object only if it does not exist yet.
+
+        A put with these arguments raises :py:class:`~multistorageclient.types.PreconditionFailedError` if the object
+        exists.
+
+        :return: The arguments, or ``None`` if the provider has no such conditional write.
+        """
+        return None
+
     def put_object(
         self,
         path: str,

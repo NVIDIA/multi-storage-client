@@ -14,25 +14,33 @@
 # limitations under the License.
 
 import copy
+import dataclasses
+import fnmatch
+import itertools
+import json
 import os
 import tempfile
 import time
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
 from multistorageclient import StorageClient, StorageClientConfig
+from multistorageclient.providers.base import BaseStorageProvider
 from multistorageclient.providers.manifest_metadata import (
     DEFAULT_MANIFEST_BASE_DIR,
+    MANIFEST_COMMIT_PREFIX,
     MANIFEST_INDEX_FILENAME,
     ManifestMetadataProvider,
 )
 from multistorageclient.providers.manifest_object_metadata import ManifestObjectMetadata
 from multistorageclient.providers.posix_file import PosixFileStorageProvider
-from multistorageclient.types import ObjectMetadata, ResolvedPathState
+from multistorageclient.types import ObjectMetadata, PreconditionFailedError, ResolvedPathState, RetryableError
 from test_multistorageclient.unit.utils import tempdatastore
 
 
@@ -1394,3 +1402,634 @@ def test_realpath_symlink_cycle_raises():
     provider = _make_manifest_provider(files)
     with pytest.raises(ValueError, match="cycle"):
         provider.realpath("a")
+
+
+def _manifest_client(data_store: tempdatastore.TemporaryDataStore, **options: Any) -> StorageClient:
+    profile = data_store.profile_config_dict()
+    profile["caching_enabled"] = False
+    profile["metadata_provider"] = {
+        "type": "manifest",
+        "options": {"manifest_path": "data", "writable": True, **options},
+    }
+    return StorageClient(StorageClientConfig.from_dict({"profiles": {"test": profile}}, profile="test"))
+
+
+@pytest.mark.parametrize(
+    "temp_data_store_type",
+    [tempdatastore.TemporaryAWSS3Bucket, tempdatastore.TemporaryGoogleCloudStorageBucket],
+)
+@pytest.mark.parametrize("retry", [True, False])
+def test_manifest_concurrent_commits_keep_both_updates(temp_data_store_type, retry: bool) -> None:
+    with temp_data_store_type() as data_store:
+        first = _manifest_client(data_store, retry_on_conflict=retry)
+        second = _manifest_client(data_store, retry_on_conflict=retry)
+
+        first.write("a.txt", b"a")
+        second.write("b.txt", b"b")
+        first.commit_metadata()
+        if not retry:
+            with pytest.raises(PreconditionFailedError, match="Another writer committed"):
+                second.commit_metadata()
+            assert _listed_keys(data_store) == ["a.txt"]
+            assert [entry.key for entry in second.list("")] == ["a.txt"]  # It shows what the other one committed.
+        second.commit_metadata()
+
+        assert _listed_keys(data_store) == ["a.txt", "b.txt"]
+
+
+def _listed_keys(data_store: tempdatastore.TemporaryDataStore) -> list[str]:
+    return [entry.key for entry in _manifest_client(data_store).list("")]
+
+
+def _provider_of(client: StorageClient) -> ManifestMetadataProvider:
+    return client._delegate._metadata_provider  # type: ignore
+
+
+@pytest.mark.parametrize("retry", [True, False])
+def test_manifest_commit_that_loses_the_race(retry: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    with tempdatastore.TemporaryAWSS3Bucket() as data_store:
+        first = _manifest_client(data_store, retry_on_conflict=retry)
+        second = _manifest_client(data_store)
+        first.write("a.txt", b"a")
+        second.write("b.txt", b"b")
+
+        storage_provider = _provider_of(first)._storage_provider
+        put_object = storage_provider.put_object
+        lost_races = []
+
+        def commit_second_before_the_record(path: str, body: bytes, **kwargs: Any) -> None:
+            if os.path.basename(path).startswith(MANIFEST_COMMIT_PREFIX) and not lost_races:
+                lost_races.append(path)
+                second.commit_metadata()
+            put_object(path, body, **kwargs)
+
+        monkeypatch.setattr(storage_provider, "put_object", commit_second_before_the_record)
+        if not retry:
+            with pytest.raises(PreconditionFailedError, match="Another writer committed"):
+                first.commit_metadata()
+        first.commit_metadata()
+
+        assert lost_races
+        assert _listed_keys(data_store) == ["a.txt", "b.txt"]
+
+
+def test_manifest_commit_publishes_the_manifest_an_interrupted_writer_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    with tempdatastore.TemporaryAWSS3Bucket() as data_store:
+        first = _manifest_client(data_store)
+        second = _manifest_client(data_store)
+        first.write("a.txt", b"a")
+        second.write("b.txt", b"b")
+
+        storage_provider = _provider_of(first)._storage_provider
+        put_object = storage_provider.put_object
+
+        def fail_on_the_index(path: str, body: bytes, **kwargs: Any) -> None:
+            if os.path.basename(path) == MANIFEST_INDEX_FILENAME:
+                raise OSError("interrupted")
+            put_object(path, body, **kwargs)
+
+        monkeypatch.setattr(storage_provider, "put_object", fail_on_the_index)
+        with pytest.raises(OSError, match="interrupted"):
+            first.commit_metadata()
+        assert _listed_keys(data_store) == []
+
+        with pytest.raises(PreconditionFailedError, match="Another writer committed"):
+            second.commit_metadata()
+        assert _listed_keys(data_store) == ["a.txt"]
+        second.commit_metadata()
+        assert _listed_keys(data_store) == ["a.txt", "b.txt"]
+
+        # The interrupted writer can commit again: its file is already there.
+        monkeypatch.undo()
+        first.commit_metadata()
+        assert _listed_keys(data_store) == ["a.txt", "b.txt"]
+
+
+@pytest.mark.parametrize("retry", [True, False])
+@pytest.mark.parametrize("allow_overwrites", [True, False])
+def test_manifest_commit_conflicts_when_both_changed_a_file(retry: bool, allow_overwrites: bool) -> None:
+    store = _Store()
+    options = {"retry_on_conflict": retry, "allow_overwrites": allow_overwrites}
+    first, second = store.writer(**options), store.writer(**options)
+    first.add_file("same", _entry("same"))
+    first.commit_updates()
+    second.add_file("same", _entry("same", 22))
+    second.add_file("other", _entry("other"))
+
+    with pytest.raises(PreconditionFailedError, match=r"changed the same files: \['same'\]"):
+        second.commit_updates()
+    assert store.sizes() == {"same": 1}
+    assert sorted(second._pending_adds) == ["other", "same"]
+
+    if allow_overwrites:
+        second.commit_updates()
+        assert store.sizes() == {"other": 1, "same": 22}
+    else:
+        with pytest.raises(FileExistsError, match="overwrites are not allowed"):
+            second.commit_updates()
+        assert store.sizes() == {"same": 1}
+        second.commit_updates()
+        assert store.sizes() == {"other": 1, "same": 1}
+
+
+def test_manifest_commit_merges_the_same_change_with_retry() -> None:
+    store = _Store()
+    seed = store.writer()
+    for name in ("old", "changed"):
+        seed.add_file(name, _entry(name))
+    seed.commit_updates()
+    first = store.writer(retry_on_conflict=True, allow_overwrites=True)
+    second = store.writer(retry_on_conflict=True, allow_overwrites=True)
+    for writer in (first, second):
+        writer.remove_file("old")
+        writer.add_file("same", _entry("same"))
+    first.add_file("changed", _entry("changed", 2))
+    first.commit_updates()
+    second.add_file("b", _entry("b"))
+    second.commit_updates()
+    assert store.sizes() == {"b": 1, "changed": 2, "same": 1}
+
+    seed.remove_file("changed")  # It has not seen the newer one.
+    with pytest.raises(PreconditionFailedError, match="Another writer"):
+        seed.commit_updates()
+    seed.commit_updates()
+    assert store.sizes() == {"b": 1, "same": 1}
+
+
+@pytest.mark.parametrize("manifest_format", ["jsonl", "parquet"])
+def test_manifest_commit_does_not_take_an_unchanged_file_for_a_conflict(manifest_format: str) -> None:
+    if manifest_format == "parquet":
+        pytest.importorskip("pyarrow")
+    store = _Store()
+    options = {"manifest_format": manifest_format, "retry_on_conflict": True, "allow_overwrites": True}
+    first, second = store.writer(**options), store.writer(**options)
+    entry = dataclasses.replace(_entry("x"), content_type="text/plain", storage_class="STANDARD", metadata={})
+    first.add_file("x", entry)
+    first.commit_updates()
+    second.add_file("y", _entry("y"))
+    second.add_file("x", entry)  # The same change is not a conflict either.
+    second.commit_updates()
+
+    first.add_file("x", _entry("x", 2))  # It still holds the entry it added, with fields that Parquet does not keep.
+    first.commit_updates()
+    assert store.sizes() == {"x": 2, "y": 1}
+
+
+def test_manifest_commit_reports_a_conflict_after_a_failed_publish() -> None:
+    store = _Store()
+    first, second = store.writer(), store.writer()
+    first.add_file("a", _entry("a"))
+    store.fault = (2, False, RuntimeError("interrupted"))  # Part, record, then the index.
+    with pytest.raises(RuntimeError, match="interrupted"):
+        first.commit_updates()
+
+    second.add_file("b", _entry("b"))
+    store.fault = (3, False, RuntimeError("publish failed"))  # The first writer's index.
+    with pytest.raises(RuntimeError, match="publish failed"):
+        second.commit_updates()
+    with pytest.raises(PreconditionFailedError, match="Another writer committed"):
+        second.commit_updates()
+    second.commit_updates()
+    assert store.sizes() == {"a": 1, "b": 1}
+
+
+@pytest.mark.parametrize("response_lost", [True, False])
+def test_manifest_commit_leaves_later_changes_to_the_next_one(response_lost: bool) -> None:
+    store = _Store()
+    if response_lost:
+        store.fault = (1, True, RetryableError("response lost"))
+    writer = store.writer()
+    writer.add_file("a", _entry("a"))
+
+    def stage_more() -> None:
+        writer.add_file("a", _entry("a", 2))
+        writer.add_file("late", _entry("late"))
+
+    store.before[1] = stage_more  # While the record is written.
+    writer.commit_updates()
+    assert store.sizes() == {"a": 1}
+    with pytest.raises(FileExistsError, match=r"\['a'\] already exist"):
+        writer.commit_updates()
+    writer.commit_updates()
+    assert store.sizes() == {"a": 1, "late": 1}
+
+
+def test_manifest_commit_deletes_the_part_of_a_lost_race() -> None:
+    store = _Store()
+    first, second = store.writer(retry_on_conflict=True), store.writer()
+    first.add_file("a", _entry("a"))
+    second.add_file("b", _entry("b"))
+    store.before[1] = second.commit_updates  # Between the first writer's part and its record.
+    first.commit_updates()
+    assert store.sizes() == {"a": 1, "b": 1}
+    assert len(store.objects) == 6  # A part, a record and an index for each commit.
+
+
+def test_manifest_own_commit_is_not_a_conflict() -> None:
+    store = _Store()
+    writer = store.writer(allow_overwrites=True)
+    writer.add_file("a", _entry("a"))
+    store.fault = (1, True, RuntimeError("interrupted after the record"))
+    with pytest.raises(RuntimeError, match="interrupted"):
+        writer.commit_updates()
+    writer.add_file("a", _entry("a", 2))
+    writer.commit_updates()
+    assert store.sizes() == {"a": 2}
+
+
+def test_manifest_rolls_back_by_publishing_an_older_one_again() -> None:
+    store = _Store()
+    writer = store.writer(allow_overwrites=True)
+    writer.add_file("a", _entry("a"))
+    writer.add_file("b", _entry("b"))
+    writer.commit_updates()
+    version = writer._base[0]  # type: ignore
+    stale = store.writer()
+    writer.add_file("a", _entry("a", 2))
+    writer.add_file("c", _entry("c"))
+    writer.remove_file("b")
+    writer.commit_updates()
+
+    # The example in the user guide.
+    older = ManifestMetadataProvider(
+        store.provider, f"data/{DEFAULT_MANIFEST_BASE_DIR}/{version}/{MANIFEST_INDEX_FILENAME}"
+    )
+    newest = store.writer(allow_overwrites=True)
+    for entry in newest.list_objects(""):
+        newest.remove_file(entry.key)
+    for entry in older.list_objects(""):
+        newest.add_file(entry.key, entry)
+    newest.commit_updates()
+
+    assert store.sizes() == {"a": 1, "b": 1}
+    stale.add_file("d", _entry("d"))
+    with pytest.raises(PreconditionFailedError):
+        stale.commit_updates()
+    stale.commit_updates()
+    assert store.sizes() == {"a": 1, "b": 1, "d": 1}
+
+
+def test_manifest_commit_stays_newest_when_the_writer_clock_is_behind(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = MagicMock(wraps=datetime)
+    monkeypatch.setattr("multistorageclient.providers.manifest_metadata.datetime", clock)
+    with tempdatastore.TemporaryAWSS3Bucket() as data_store:
+        first = _manifest_client(data_store)
+        second = _manifest_client(data_store, retry_on_conflict=True)
+
+        clock.now.return_value = datetime(2026, 1, 1, 12, tzinfo=UTC)
+        first.write("a.txt", b"a")
+        first.commit_metadata()
+        clock.now.return_value = datetime(2026, 1, 1, 11, tzinfo=UTC)
+        second.write("b.txt", b"b")
+        second.commit_metadata()
+
+        assert _listed_keys(data_store) == ["a.txt", "b.txt"]
+        folders = _provider_of(first)._storage_provider.list_objects(
+            f"data/{DEFAULT_MANIFEST_BASE_DIR}/", include_directories=True
+        )
+        assert [os.path.basename(entry.key) for entry in folders if entry.type == "directory"] == [
+            "2026-01-01T12:00:00+00:00",
+            "2026-01-01T12:00:00.000001+00:00",
+        ]
+
+
+def test_manifest_commit_without_conditional_write_support(monkeypatch: pytest.MonkeyPatch) -> None:
+    with tempdatastore.TemporaryAWSS3Bucket() as data_store:
+        client = _manifest_client(data_store)
+        client.write("a.txt", b"a")
+
+        storage_provider = _provider_of(client)._storage_provider
+        put_object = storage_provider.put_object
+
+        def reject_conditions(path: str, body: bytes, **kwargs: Any) -> None:
+            if kwargs:
+                raise NotImplementedError("501")
+            put_object(path, body)
+
+        monkeypatch.setattr(storage_provider, "put_object", reject_conditions)
+        client.commit_metadata()
+
+        assert _listed_keys(data_store) == ["a.txt"]
+
+
+class _Store:
+    """
+    An in-memory storage provider with create-only puts, on which a test can act before and after each put.
+    """
+
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+        self.puts = 0
+        self.before: dict[int, Callable[[], None]] = {}
+        self.fault: tuple[int, bool, Exception] | None = None  # Which put, whether it is applied, and the error.
+        self.provider = MagicMock(spec=BaseStorageProvider)
+        self.provider._create_if_absent_args.return_value = {"if_none_match": "*"}
+        self.provider.put_object.side_effect = self.put_object
+        self.provider.get_object.side_effect = self.get_object
+        self.provider.delete_object.side_effect = self.objects.pop
+        self.provider.is_file.side_effect = self.objects.__contains__
+        self.provider.glob.side_effect = lambda pattern: fnmatch.filter(self.objects, pattern)
+
+    def get_object(self, path: str) -> bytes:
+        if path not in self.objects:
+            raise FileNotFoundError(path)
+        return self.objects[path]
+
+    def put_object(self, path: str, body: bytes, if_none_match: str | None = None) -> None:
+        number, self.puts = self.puts, self.puts + 1
+        if number in self.before:
+            self.before.pop(number)()
+        fault = None
+        if self.fault is not None and self.fault[0] == number:
+            fault, self.fault = self.fault, None
+        if fault is not None and not fault[1]:
+            raise fault[2]
+        if if_none_match is not None and path in self.objects:
+            raise PreconditionFailedError(path)
+        self.objects[path] = body
+        if fault is not None:
+            raise fault[2]
+
+    def writer(self, **kwargs: Any) -> ManifestMetadataProvider:
+        return ManifestMetadataProvider(self.provider, "data", writable=True, **kwargs)
+
+    def sizes(self) -> dict[str, int]:
+        return {entry.key: entry.content_length for entry in self.writer().list_objects("")}
+
+    def history(self) -> list[dict[str, int]]:
+        """The files of every manifest, in the order the commit records give them."""
+        provider = self.writer()
+        versions: list[dict[str, int]] = [{}]
+        version = None
+        while provider._commit_path(version) in self.objects:
+            record = json.loads(self.objects[provider._commit_path(version)])
+            version = record["folder"], record["index"].encode()
+            files: dict[str, ManifestObjectMetadata] = {}
+            base = os.path.join(provider._manifests_path(), record["folder"])
+            provider._load_manifest_file(self.provider, version[1], base, "json", files)
+            versions.append({key: entry.content_length for key, entry in files.items()})
+        return versions
+
+
+def _entry(key: str, size: int = 1) -> ObjectMetadata:
+    return ObjectMetadata(key=key, content_length=size, last_modified=datetime(2026, 1, 1, tzinfo=UTC))
+
+
+def _commit(writer: ManifestMetadataProvider) -> None:
+    for _ in range(8):
+        try:
+            return writer.commit_updates()
+        except (RetryableError, PreconditionFailedError, RuntimeError):
+            pass
+    writer.commit_updates()
+
+
+_FAULTS = [
+    (True, RetryableError("response lost")),
+    (False, RetryableError("request lost")),
+    (True, PreconditionFailedError("applied, then retried by the SDK")),
+    (True, RuntimeError("interrupted after")),
+    (False, RuntimeError("interrupted before")),
+]
+
+
+def _run_interleaved(
+    second_at: int, third_at: int | None, fault: tuple[int, bool, Exception] | None, **options: Any
+) -> None:
+    store = _Store()
+    seed = store.writer(**options)
+    seed.add_file("seed", _entry("seed"))
+    seed.commit_updates()
+    first = store.writer(**options)
+    second = store.writer(allow_overwrites=True, **options)
+    third = store.writer(**options)
+    expected = [({"seed": 1}, set()), ({"a": 1}, set()), ({"b": 1}, set())]
+
+    def run_second() -> None:
+        second.add_file("b", _entry("b"))
+        _commit(second)
+        if second.realpath("a").exists:
+            expected.append(({"a": 99}, set()))
+            second.add_file("a", _entry("a", 99))
+            _commit(second)
+
+    def run_third() -> None:
+        expected.append(({"c": 1}, {"seed"}))
+        third.add_file("c", _entry("c"))
+        third._pending_removes.add("seed")  # It may not have loaded the file it removes.
+        _commit(third)
+        if third.realpath("a").exists:
+            expected.append(({}, {"a"}))
+            third.remove_file("a")
+            _commit(third)
+
+    store.puts = 0
+    store.before[second_at] = run_second
+    if third_at is not None:
+        store.before[third_at] = run_third
+    store.fault = fault
+    first.add_file("a", _entry("a"))
+    _commit(first)
+    while store.before:  # Writers whose turn did not come during the first one's commit.
+        store.before.pop(min(store.before))()
+
+    versions = store.history()
+    changes = [
+        ({k: v for k, v in new.items() if old.get(k) != v}, set(old) - set(new))
+        for old, new in itertools.pairwise(versions)
+    ]
+    # Every change is committed exactly once, and the newest manifest is the published one.
+    assert sorted(map(repr, changes)) == sorted(map(repr, expected))
+    assert store.sizes() == versions[-1]
+
+
+@pytest.mark.parametrize(["manifest_format", "retry"], [("jsonl", True), ("jsonl", False), ("parquet", True)])
+@pytest.mark.parametrize("writers", [2, 3])
+def test_manifest_interleaved_commits_with_failing_puts(
+    manifest_format: str, writers: int, retry: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if manifest_format == "parquet":
+        pytest.importorskip("pyarrow")
+    monkeypatch.setattr("multistorageclient.providers.manifest_metadata.time.sleep", lambda seconds: None)
+    faults: list[tuple[int, bool, Exception] | None] = [None]
+    faults += [(number, applied, error) for number in range(10) for applied, error in _FAULTS]
+
+    for second_at in range(5):
+        for third_at in [None] if writers == 2 else range(second_at + 1, 9):
+            for fault in faults:
+                try:
+                    _run_interleaved(
+                        second_at, third_at, fault, manifest_format=manifest_format, retry_on_conflict=retry
+                    )
+                except Exception as error:
+                    raise AssertionError(f"{second_at=} {third_at=} {fault=}") from error
+
+
+@pytest.mark.parametrize("second_at", range(3))
+@pytest.mark.parametrize("second_adds", [True, False])
+def test_manifest_removing_the_last_file_merges_with_a_concurrent_commit(second_at: int, second_adds: bool) -> None:
+    store = _Store()
+    seed = store.writer()
+    seed.add_file("seed", _entry("seed"))
+    seed.commit_updates()
+    first, second = store.writer(retry_on_conflict=True), store.writer(retry_on_conflict=True)
+    first.remove_file("seed")
+    if second_adds:
+        second.add_file("b", _entry("b"))
+    else:
+        second.remove_file("seed")
+
+    store.puts = 0
+    store.before[second_at] = second.commit_updates
+    first.commit_updates()
+    while store.before:  # An empty manifest has no part, so the first commit makes two puts.
+        store.before.popitem()[1]()
+
+    assert store.sizes() == ({"b": 1} if second_adds else {})
+    assert store.sizes() == store.history()[-1]
+    first.add_file("later", _entry("later"))
+    first.commit_updates()
+    assert store.sizes() == ({"b": 1, "later": 1} if second_adds else {"later": 1})
+
+
+def test_manifest_commit_is_not_applied_again_after_a_failed_publish() -> None:
+    store = _Store()
+    writer = store.writer()
+    writer.add_file("a", _entry("a"))
+    store.fault = (2, False, RuntimeError("publish failed"))  # Part, record, then the index.
+    with pytest.raises(RuntimeError, match="publish failed"):
+        writer.commit_updates()
+    assert not writer._pending_adds
+    assert store.sizes() == {}
+
+    writer.commit_updates()
+    assert store.sizes() == {"a": 1}
+
+
+@pytest.mark.parametrize("removes", [True, False])
+def test_manifest_change_repeated_after_an_unknown_outcome_is_not_dropped(removes: bool) -> None:
+    # The first writer never learns that its change was committed and undone, so its next commit is a conflict.
+    store = _Store()
+    seed = store.writer()
+    seed.add_file("seed", _entry("seed"))
+    if removes:
+        seed.add_file("x", _entry("x"))
+    seed.commit_updates()
+    writer = store.writer()
+    entry = ManifestObjectMetadata.from_object_metadata(_entry("x"))
+
+    def change(provider: ManifestMetadataProvider, remove: bool) -> None:
+        if remove:
+            provider.remove_file("x")
+        else:
+            provider.add_file("x", entry)
+
+    def lose_the_connection() -> None:
+        store.provider.get_object.side_effect = RuntimeError("connection lost")
+
+    # The record is created, but the writer sees neither the response nor the record.
+    change(writer, removes)
+    store.puts = 0
+    store.before[1] = lose_the_connection
+    store.fault = (1, True, RetryableError("response lost"))
+    with pytest.raises(RuntimeError, match="connection lost"):
+        writer.commit_updates()
+    store.provider.get_object.side_effect = store.get_object
+
+    # Another writer undoes the change, then the first one makes it again.
+    other = store.writer()
+    other._follow_commits()
+    change(other, not removes)
+    with pytest.raises(PreconditionFailedError):
+        other.commit_updates()
+    other.commit_updates()
+    assert ("x" in store.sizes()) == removes
+    change(writer, removes)
+    with pytest.raises(PreconditionFailedError, match=r"changed the same files: \['x'\]"):
+        writer.commit_updates()
+    writer.commit_updates()
+    assert ("x" in store.sizes()) != removes
+
+
+def test_manifest_commit_writes_again_when_another_manifest_took_its_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = MagicMock(wraps=datetime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr("multistorageclient.providers.manifest_metadata.datetime", clock)
+    store = _Store()
+    writer = store.writer()
+    writer.add_file("new", _entry("new"))
+    # A writer of an earlier release publishes in the same second.
+    store.writer()._write_manifest_files(store.provider, [ManifestObjectMetadata.from_object_metadata(_entry("old"))])
+    old = dict(store.objects)
+
+    store.fault = (3, False, RuntimeError("interrupted"))  # The part of the second manifest.
+    with pytest.raises(RuntimeError, match="interrupted"):
+        writer.commit_updates()
+    writer.commit_updates()
+
+    assert store.sizes() == {"new": 1}
+    assert old.items() <= store.objects.items()  # The other manifest is not overwritten.
+
+
+def test_manifest_commit_keeps_the_view_and_later_changes() -> None:
+    store = _Store()
+    seed = store.writer()
+    seed.add_file("seed", _entry("seed"))
+    seed.commit_updates()
+    writer = store.writer(retry_on_conflict=True)
+    other = store.writer()
+    other.add_file("other", _entry("other"))
+    other.commit_updates()
+    writer.add_file("a", _entry("a"))
+    seen = []
+
+    def read_and_add() -> None:
+        seen.append([entry.key for entry in writer.list_objects("")])
+        writer.add_file("late", _entry("late"))
+
+    store.puts = 0
+    store.before[0] = read_and_add
+    writer.commit_updates()
+    assert seen == [["other", "seed"]]  # Never empty while another writer's manifest is loaded.
+
+    writer.commit_updates()
+    assert sorted(store.sizes()) == ["a", "late", "other", "seed"]
+
+
+def test_manifest_commit_does_not_need_earlier_manifests() -> None:
+    store = _Store()
+    seed = store.writer()
+    seed.add_file("seed", _entry("seed"))
+    seed.commit_updates()
+    stale = store.writer(retry_on_conflict=True)
+    other = store.writer()
+    other.add_file("b", _entry("b"))
+    other.commit_updates()
+    pruned = [path for path in store.objects if MANIFEST_COMMIT_PREFIX not in path]
+    other.add_file("c", _entry("c"))
+    other.commit_updates()
+    for path in pruned:
+        del store.objects[path]
+
+    stale.add_file("a", _entry("a"))
+    stale.commit_updates()
+
+    assert sorted(store.sizes()) == ["a", "b", "c", "seed"]
+
+
+def test_manifest_commit_gives_up_with_changes_pending(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("multistorageclient.providers.manifest_metadata.time.sleep", lambda seconds: None)
+    store = _Store()
+
+    def reject_records(path: str, body: bytes, if_none_match: str | None = None) -> None:
+        if MANIFEST_COMMIT_PREFIX in path:
+            raise RetryableError("busy")
+        store.put_object(path, body, if_none_match)
+
+    store.provider.put_object.side_effect = reject_records
+    writer = store.writer()
+    writer.add_file("a", _entry("a"))
+    with pytest.raises(PreconditionFailedError, match="still pending"):
+        writer.commit_updates()
+    assert list(writer._pending_adds) == ["a"]
+    assert len(store.objects) == 1  # Every attempt used the same manifest part.
