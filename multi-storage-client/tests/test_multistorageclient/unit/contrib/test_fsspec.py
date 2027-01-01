@@ -109,6 +109,12 @@ def verify_fsspec_implementation(profile: str):
     fs.rm(f"{profile}/pipe_file.txt")
     assert not fs.exists(f"{profile}/pipe_file.txt")
 
+    fs.pipe_file(f"{profile}/create.txt", b"old", mode="create")
+    with pytest.raises(FileExistsError):
+        fs.pipe_file(f"{profile}/create.txt", b"new", mode="create")
+    assert fs.cat_file(f"{profile}/create.txt") == b"old"
+    fs.rm(f"{profile}/create.txt")
+
     # Move a single file
     fs.pipe_file(f"{profile}/pipe_file.txt", uuid.uuid4().bytes)
     fs.mv(f"{profile}/pipe_file.txt", f"{profile}/pipe_file_rename.txt")
@@ -163,6 +169,28 @@ def posix_fs():
     with tempdatastore.TemporaryPOSIXDirectory() as temp_data_store:
         config.setup_msc_config(config_dict={"profiles": {"data": temp_data_store.profile_config_dict()}})
         yield msc.async_fs.MultiStorageAsyncFileSystem()
+
+
+@pytest.mark.parametrize(argnames="method", argvalues=["pipe_file", "pipe", "put_file", "put"])
+def test_fsspec_create_mode(posix_fs, tmp_path, method):
+    """Create mode writes new files and raises for existing files without changing them."""
+    source = b"new"
+    if method.startswith("put"):
+        source = str(tmp_path / "new.txt")
+        Path(source).write_bytes(b"new")
+    write = getattr(posix_fs, method)
+    args = [source, "data/a.txt"] if method.startswith("put") else ["data/a.txt", source]
+
+    write(*args, mode="create")
+    assert posix_fs.cat_file("data/a.txt") == b"new"
+
+    posix_fs.pipe_file("data/a.txt", b"old")
+    with pytest.raises(FileExistsError):
+        write(*args, mode="create")
+    assert posix_fs.cat_file("data/a.txt") == b"old"
+
+    write(*args)
+    assert posix_fs.cat_file("data/a.txt") == b"new"
 
 
 @pytest.mark.parametrize(
