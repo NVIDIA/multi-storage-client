@@ -59,6 +59,7 @@ from ..utils import (
     _invoke_batch_transfer,
     _transfer_notification,
     create_attribute_filter_evaluator,
+    isolate_download,
     matches_attribute_filter_expression,
 )
 from .types import AbstractStorageClient
@@ -678,11 +679,13 @@ class SingleStorageClient(AbstractStorageClient):
         if self._metadata_provider:
             physical_path = self._resolve_read_path(remote_path)
             metadata = self._metadata_provider.get_object_metadata(remote_path)
-            self._storage_provider.download_file(physical_path, local_path, metadata)
+            with isolate_download(local_path) as destination:
+                self._storage_provider.download_file(physical_path, destination, metadata)
         elif self._replica_manager:
             self._replica_manager.download_from_replica_or_primary(remote_path, local_path, self._storage_provider)
         else:
-            self._storage_provider.download_file(remote_path, local_path, metadata)
+            with isolate_download(local_path) as destination:
+                self._storage_provider.download_file(remote_path, destination, metadata)
 
     def download_files(
         self,

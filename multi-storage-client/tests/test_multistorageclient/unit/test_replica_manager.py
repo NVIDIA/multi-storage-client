@@ -17,13 +17,14 @@ import os
 import tempfile
 import time
 import uuid
+from io import BytesIO
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
 from multistorageclient import StorageClient, StorageClientConfig
-from multistorageclient.types import ExecutionMode, Range
+from multistorageclient.types import ExecutionMode, Range, RetryableError
 from test_multistorageclient.unit.utils import tempdatastore
 from test_multistorageclient.utils.wait import wait
 
@@ -185,6 +186,182 @@ def test_replica_read_byte_range_without_cache(replica_hit: bool, offset: int, s
 
         wait_for_replicas_to_have_file(client, "file.txt")
         assert client.replicas[0].read("file.txt") == content
+
+
+def fail_download(storage_client: Any, partial: bytes, error: Exception, failures: int | None = None) -> Any:
+    """Make the storage provider of a client write partial data and raise an error.
+
+    :param failures: number of attempts that fail before downloads work again, or ``None`` if all of them fail
+    """
+    provider = storage_client._storage_provider
+    download_file = provider.download_file
+    attempts = 0
+
+    def download(remote_path: str, file: Any, *args: Any) -> None:
+        nonlocal attempts
+        attempts += 1
+        if failures is None or attempts <= failures:
+            file.write(partial)
+            raise error
+        download_file(remote_path, file, *args)
+
+    return patch.object(provider, "download_file", side_effect=download)
+
+
+@pytest.mark.parametrize("partial", [b"abc", b"longer than the content"])
+def test_partial_replica_download_is_discarded(partial: bytes) -> None:
+    """Bytes written by a failed download must not end up in the result of the next replica or the primary."""
+    with (
+        tempdatastore.TemporaryPOSIXDirectory() as origin_store,
+        tempdatastore.TemporaryPOSIXDirectory() as replica1_store,
+        tempdatastore.TemporaryPOSIXDirectory() as replica2_store,
+    ):
+        config = create_multiple_replica_config(origin_store, replica1_store, replica2_store)
+        origin_client, client = create_test_clients(config, origin_with_replica_profile="origin_with_replicas")
+        content = b"abcdef"
+        for store_client in (origin_client, *client.replicas):
+            store_client.write("file.txt", content)
+
+        with fail_download(client.replicas[0], partial, OSError("connection lost")) as first_replica:
+            # The second replica serves the file.
+            assert client.read("file.txt") == content
+
+            # The primary storage provider serves the file.
+            with fail_download(client.replicas[1], partial, OSError("connection lost")) as second_replica:
+                assert client.read("file.txt") == content
+
+                file = BytesIO()
+                file.write(b"header:")
+                client.download_file("file.txt", file)
+                assert file.getvalue() == b"header:" + content
+
+        assert first_replica.call_count == 3
+        assert second_replica.call_count == 2
+
+
+def test_partial_replica_download_is_discarded_before_retry() -> None:
+    """A retry inside the replica client must not corrupt the returned data or the data backfilled to a replica."""
+    with (
+        tempdatastore.TemporaryPOSIXDirectory() as origin_store,
+        tempdatastore.TemporaryPOSIXDirectory() as replica1_store,
+        tempdatastore.TemporaryPOSIXDirectory() as replica2_store,
+    ):
+        config = create_multiple_replica_config(origin_store, replica1_store, replica2_store)
+        origin_client, client = create_test_clients(config, origin_with_replica_profile="origin_with_replicas")
+        content = b"abcdef"
+        origin_client.write("file.txt", content)
+        client.replicas[1].write("file.txt", content)
+
+        with (
+            fail_download(client.replicas[1], b"abc", RetryableError("connection lost"), failures=1) as download,
+            patch("multistorageclient.retry.sleep_before_retry"),
+        ):
+            assert client.read("file.txt") == content
+
+        assert download.call_count == 2
+        wait(waitable=lambda: client.replicas[0].is_file("file.txt"), should_wait=lambda exists: not exists)
+        assert client.replicas[0].read("file.txt") == content
+
+
+def test_partial_primary_download_is_discarded_before_retry() -> None:
+    with (
+        tempdatastore.TemporaryPOSIXDirectory() as origin_store,
+        tempdatastore.TemporaryPOSIXDirectory() as replica_store,
+    ):
+        origin_client, client = create_test_clients(create_basic_replica_config(origin_store, replica_store))
+        origin_client.write("file.txt", b"abcdef")
+
+        file = BytesIO()
+        with (
+            fail_download(client, b"abc", RetryableError("connection lost"), failures=1) as download,
+            patch("multistorageclient.retry.sleep_before_retry"),
+        ):
+            client.download_file("file.txt", file)
+
+        assert download.call_count == 2
+        assert file.getvalue() == b"abcdef"
+
+        # Let the background upload finish before the temporary directories are deleted.
+        wait(waitable=lambda: client.replicas[0].is_file("file.txt"), should_wait=lambda exists: not exists)
+        assert client.replicas[0].read("file.txt") == b"abcdef"
+
+
+@pytest.mark.parametrize("position", [0, 3, 8])
+def test_failed_download_preserves_destination(position: int, tmp_path: Any) -> None:
+    """A failed download must keep the bytes that were in the destination, before and after the cursor."""
+    with (
+        tempdatastore.TemporaryPOSIXDirectory() as origin_store,
+        tempdatastore.TemporaryPOSIXDirectory() as replica_store,
+    ):
+        origin_client, client = create_test_clients(create_basic_replica_config(origin_store, replica_store))
+        local_path = tmp_path / "local.bin"
+        local_path.write_bytes(b"existing")
+
+        # The object does not exist, so the storage providers write nothing.
+        with open(local_path, "r+b") as file:
+            file.seek(position)
+            with pytest.raises(FileNotFoundError):
+                client.download_file("missing.txt", file)
+            assert file.tell() == position
+        assert local_path.read_bytes() == b"existing"
+
+        # The replica and the primary storage provider write partial data.
+        origin_client.write("file.txt", b"abcdef")
+        client.replicas[0].write("file.txt", b"abcdef")
+        with (
+            fail_download(client.replicas[0], b"abc", OSError("connection lost")),
+            fail_download(client, b"abc", OSError("connection lost")),
+            open(local_path, "r+b") as file,
+        ):
+            file.seek(position)
+            with pytest.raises(OSError, match="connection lost"):
+                client.download_file("file.txt", file)
+        assert local_path.read_bytes() == b"existing"
+
+        # A successful download overwrites from the cursor and keeps the bytes after the downloaded data.
+        with open(local_path, "r+b") as file:
+            file.seek(position)
+            client.download_file("file.txt", file)
+        assert local_path.read_bytes() == b"existing"[:position] + b"abcdef" + b"existing"[position + 6 :]
+
+
+@pytest.mark.parametrize("with_replica", [False, True])
+def test_download_retry_preserves_data_of_other_append_handle(with_replica: bool, tmp_path: Any) -> None:
+    """A failed attempt must not erase data that another writer appended to the same file during the download."""
+    with (
+        tempdatastore.TemporaryPOSIXDirectory() as origin_store,
+        tempdatastore.TemporaryPOSIXDirectory() as replica_store,
+    ):
+        origin_client, replica_client = create_test_clients(create_basic_replica_config(origin_store, replica_store))
+        client = replica_client if with_replica else origin_client
+        source_client: Any = replica_client.replicas[0] if with_replica else origin_client
+        source_client.write("file.txt", b"payload")
+        provider = source_client._storage_provider
+        assert provider is not None
+        download_file = provider.download_file
+        local_path = tmp_path / "local.bin"
+        local_path.write_bytes(b"seed:")
+        attempts = 0
+
+        def append_and_fail_once(remote_path: str, file: Any, *args: Any) -> None:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                with open(local_path, "ab", buffering=0) as other_file:
+                    other_file.write(b"completed")
+                file.write(b"pay")
+                raise RetryableError("connection lost")
+            download_file(remote_path, file, *args)
+
+        with (
+            patch.object(provider, "download_file", side_effect=append_and_fail_once),
+            patch("multistorageclient.retry.sleep_before_retry"),
+            open(local_path, "ab", buffering=0) as file,
+        ):
+            client.download_file("file.txt", file)
+
+        assert attempts == 2
+        assert local_path.read_bytes() == b"seed:completedpayload"
 
 
 def test_replica_read_with_multiple_replicas() -> None:
