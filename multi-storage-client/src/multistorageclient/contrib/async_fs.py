@@ -369,16 +369,22 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
         """
         await self.asynchronize_sync(self.get_file, rpath, lpath, **kwargs)
 
-    def put_file(self, lpath: str, rpath: str, **kwargs: Any) -> None:  # type: ignore[ty:incompatible-method-override]
+    def put_file(self, lpath: str, rpath: str, *, mode: str = "overwrite", **kwargs: Any) -> None:  # type: ignore[ty:incompatible-method-override]
         """
         Uploads a local file to the remote path.
 
         :param lpath: The local path of the file to upload.
         :param rpath: The remote path to store the file.
+        :param mode: ``"create"`` to only upload if there is no file at the remote path, or ``"overwrite"``. The check
+            for an existing file isn't atomic with the upload.
         :param kwargs: Additional arguments for file upload functionality.
+
+        :raises FileExistsError: If ``mode`` is ``"create"`` and the remote file exists.
         """
         attributes_dict = kwargs.pop("attributes", {})
         storage_client, rpath = self.resolve_path_and_storage_client(rpath)
+        if mode == "create" and storage_client.is_file(rpath):
+            raise FileExistsError(f"File already exists: {rpath}")
         storage_client.upload_file(rpath, lpath, attributes=attributes_dict)
 
     async def _put_file(self, lpath: str, rpath: str, **kwargs: Any) -> None:  # type: ignore[ty:incompatible-method-override]
@@ -416,16 +422,22 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
         """
         return await self.asynchronize_sync(self.open, path, mode, **kwargs)
 
-    def pipe_file(self, path: str, value: bytes, **kwargs: Any) -> None:  # type: ignore[ty:incompatible-method-override]
+    def pipe_file(self, path: str, value: bytes, mode: str = "overwrite", **kwargs: Any) -> None:
         """
         Writes a value (bytes) directly to a file at the given path.
 
         :param path: The file path to write the value to.
         :param value: The bytes to write to the file.
+        :param mode: ``"create"`` to only write if there is no file at the path, or ``"overwrite"``. The check for an
+            existing file isn't atomic with the write.
         :param kwargs: Additional arguments for writing functionality (e.g., attributes dict for custom metadata).
+
+        :raises FileExistsError: If ``mode`` is ``"create"`` and the file exists.
         """
         attributes_dict = kwargs.pop("attributes", {})
         storage_client, path = self.resolve_path_and_storage_client(path)
+        if mode == "create" and storage_client.is_file(path):
+            raise FileExistsError(f"File already exists: {path}")
         storage_client.write(path, value, attributes=attributes_dict)
 
     async def _pipe_file(self, path: str, value: bytes, **kwargs: Any) -> None:  # type: ignore[ty:incompatible-method-override]
