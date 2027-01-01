@@ -40,6 +40,10 @@ supports it, without first requesting the object metadata.
 the Rust client is enabled. Rust buffers are converted at the fsspec boundary; underlying storage reads
 retain their existing buffer behavior.
 
+``pipe_file()``, ``put_file()``, ``pipe()``, and ``put()`` overwrite existing files by default. With
+``mode="create"``, they raise ``FileExistsError`` if the destination file exists. The check isn't atomic with the
+write, so a file created in between can still be overwritten.
+
 *****
 Hydra
 *****

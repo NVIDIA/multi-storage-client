@@ -109,7 +109,6 @@ def verify_fsspec_implementation(profile: str):
     fs.rm(f"{profile}/pipe_file.txt")
     assert not fs.exists(f"{profile}/pipe_file.txt")
 
-    # Create mode doesn't overwrite
     fs.pipe_file(f"{profile}/create.txt", b"old", mode="create")
     with pytest.raises(FileExistsError):
         fs.pipe_file(f"{profile}/create.txt", b"new", mode="create")
