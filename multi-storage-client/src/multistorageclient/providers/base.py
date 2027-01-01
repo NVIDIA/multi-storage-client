@@ -1030,7 +1030,9 @@ class BaseStorageProvider(StorageProvider):
             if self._base_path:
                 obj.key = obj.key.removeprefix(self._base_path).lstrip("/")
 
-            if attribute_filter_expression or show_attributes:
+            if obj.unreadable:
+                yield obj
+            elif attribute_filter_expression or show_attributes:
                 obj_metadata = None
                 try:
                     obj_metadata = self.get_object_metadata(obj.key)
@@ -1059,7 +1061,7 @@ class BaseStorageProvider(StorageProvider):
         """
         List all objects recursively with parallel prefix discovery.
 
-        Returns files only (no directories) in lexicographic order.
+        Returns files in lexicographic order. POSIX listings also report unreadable directories.
         Falls back to sequential listing if provider does not support parallel listing.
 
         :param path: The path to list objects under.
@@ -1173,7 +1175,9 @@ class BaseStorageProvider(StorageProvider):
         heap.extend(_ListingHeapItem(o.key, False, o) for o in objects)
         heapq.heapify(heap)
 
-        with _PrefixExpander(lambda p: self._shallow_list(p, symlink_handling), max_workers, look_ahead) as expander:
+        with _PrefixExpander(
+            lambda prefix: self._expand_listing_prefix(prefix, symlink_handling), max_workers, look_ahead
+        ) as expander:
             expander.enqueue(prefixes)
 
             while heap:
@@ -1213,6 +1217,10 @@ class BaseStorageProvider(StorageProvider):
                             if end_at and obj.key > end_at:
                                 break
                             yield obj
+
+    def _expand_listing_prefix(self, prefix: str, symlink_handling: SymlinkHandling) -> _ShallowListResult:
+        """List a child prefix discovered during recursive listing."""
+        return self._shallow_list(prefix, symlink_handling)
 
     def upload_file(self, remote_path: str, f: str | IO, attributes: dict[str, Any] | None = None) -> None:
         remote_path = self._prepend_base_path(remote_path)

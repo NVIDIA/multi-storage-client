@@ -23,6 +23,27 @@ from unittest.mock import patch
 import pytest
 
 from multistorageclient.providers.posix_file import PosixFileStorageProvider
+from multistorageclient.types import ObjectMetadata
+
+
+def test_sync_listing_marks_directory_that_disappears_during_parallel_expansion(tmp_path, monkeypatch):
+    missing = tmp_path / "b"
+    missing.mkdir()
+    (tmp_path / "z").mkdir()
+    (tmp_path / "z/keep").write_text("reachable")
+    stat = os.stat
+
+    def stat_after_discovery(path, *args, **kwargs):
+        if path == f"{missing}/":
+            raise FileNotFoundError(path)
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat_after_discovery)
+    provider = PosixFileStorageProvider(base_path=str(tmp_path))
+    entries = list(provider.list_objects_recursive())
+
+    assert [entry.key for entry in entries] == ["b/", "z/keep"]
+    assert entries[0].unreadable
 
 
 def test_list_objects_with_ascending_order():
@@ -241,7 +262,7 @@ def test_list_objects_with_paths():
         assert len(results) == 0, "Partial path that doesn't exist should return empty results"
 
 
-def test_list_objects_recursive_skips_unreadable_directories():
+def test_posix_listing_returns_unreadable_directory_metadata():
     with tempfile.TemporaryDirectory() as temp_dir:
         ok_dir = os.path.join(temp_dir, "ok")
         os.makedirs(ok_dir)
@@ -262,11 +283,20 @@ def test_list_objects_recursive_skips_unreadable_directories():
 
         provider = PosixFileStorageProvider(base_path=temp_dir)
         with patch("os.listdir", side_effect=listdir_with_blocked_dir):
-            sequential = [obj.key for obj in provider.list_objects(path="")]
-            recursive = [obj.key for obj in provider.list_objects_recursive(path="")]
+            sequential = list(provider.list_objects(path="", show_attributes=True))
+            recursive = list(provider.list_objects_recursive())
+            direct = list(provider.list_objects(path="blocked"))
 
-        assert sequential == ["ok/a.txt"]
-        assert recursive == ["ok/a.txt"]
+        for listing in (sequential, recursive):
+            directory, file = listing
+            assert directory.key == "blocked/"
+            assert directory.type == "directory"
+            assert directory.unreadable
+            assert ObjectMetadata.from_dict(directory.to_dict()) == directory
+            assert file.key == "ok/a.txt"
+            assert not file.unreadable
+            assert "unreadable" not in file.to_dict()
+        assert direct == [sequential[0]]
 
 
 def test_posix_list_objects_matches_s3_lexicographic_order_when_directory_prefix_collides_with_file():

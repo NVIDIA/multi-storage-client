@@ -1254,6 +1254,8 @@ class SingleStorageClient(AbstractStorageClient):
                     physical_prefix = prefix_resolved.physical_path
 
                     for obj in self._storage_provider.list_objects(physical_prefix):
+                        if obj.unreadable:
+                            continue
                         virtual_path = obj.key[len(physical_base) :].lstrip("/")
                         self._metadata_provider.add_file(virtual_path, obj)
                 self._metadata_provider.commit_updates()

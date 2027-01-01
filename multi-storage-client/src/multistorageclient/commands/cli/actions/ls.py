@@ -190,7 +190,9 @@ class LsAction(Action):
 
         key = self._remove_path_prefix(path, metadata)
         if metadata.type == "directory":
-            key = key + "/"
+            key = key.rstrip("/") + "/"
+        if metadata.unreadable:
+            key += " [unreadable]"
 
         if show_attributes:
             # Format attributes dictionary as JSON string

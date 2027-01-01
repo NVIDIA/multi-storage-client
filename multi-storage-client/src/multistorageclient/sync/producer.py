@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..constants import DEFAULT_SYNC_BATCH_SIZE
+from ..providers.posix_file import PosixFileStorageProvider
 from ..types import ObjectMetadata, SymlinkHandling
 from ..utils import NullStorageClient, PatternMatcher
 from .progress_bar import ProgressBar
@@ -254,6 +255,28 @@ class ProducerThread(threading.Thread):
             if not self._is_download_staging_path(metadata.key, directory=metadata.type == "directory"):
                 yield metadata
 
+    def _list_posix_sync_source(self) -> Iterator[ObjectMetadata] | None:
+        from ..client.client import StorageClient
+        from ..client.single import SingleStorageClient
+
+        client = self.source_client
+        source = client.delegate if type(client) is StorageClient else client
+        if type(source) is not SingleStorageClient:
+            return None
+        source._ensure_current_process()
+        provider = source._storage_provider
+        if type(provider) is not PosixFileStorageProvider or source._metadata_provider is not None:
+            return None
+
+        parallel = not self.preserve_source_attributes and os.getenv(MSC_SYNC_DISABLE_PARALLEL_LISTING_ENV) is None
+        method = "list_recursive" if parallel else "list"
+        if method in vars(client) or method in vars(source):
+            return None
+        listing = provider._list_sync_source(
+            self.source_path, self.symlink_handling, parallel, self.preserve_source_attributes
+        )
+        return self._exclude_download_staging(source._process_local_listing(listing))
+
     def _create_source_iterator(self):
         """Create source iterator, honoring explicit files without staging exclusion.
 
@@ -289,14 +312,26 @@ class ProducerThread(threading.Thread):
                     continue
             return
 
-        for source_metadata in self._create_listing_iterator(
-            self.source_client,
-            self.source_path,
-            show_attributes=self.preserve_source_attributes,
-        ):
+        listing = self._list_posix_sync_source() if self.delete_unmatched_files else None
+        if listing is None:
+            listing = self._create_listing_iterator(
+                self.source_client,
+                self.source_path,
+                show_attributes=self.preserve_source_attributes,
+            )
+        for source_metadata in listing:
             if not self.preserve_source_attributes:
                 source_metadata.metadata = None
             yield source_metadata
+
+    def _delete_unmatched(self, target: ObjectMetadata, key: str) -> None:
+        if (
+            self.delete_unmatched_files
+            and not self._is_hidden(key)
+            and (not self.pattern_matcher or self.pattern_matcher.should_include_file(key))
+        ):
+            self._enqueue_operation(OperationType.DELETE, target)
+            self.total_work_units += 1
 
     def run(self):
         try:
@@ -315,12 +350,14 @@ class ProducerThread(threading.Thread):
             target_show_attributes = bool(
                 self.preserve_source_attributes and getattr(self.target_client, "_metadata_provider", None)
             )
-            target_iter = iter(
-                self._create_listing_iterator(
+            target_iter = (
+                metadata
+                for metadata in self._create_listing_iterator(
                     self.target_client,
                     self.target_path,
                     show_attributes=target_show_attributes,
                 )
+                if not metadata.unreadable
             )
 
             source_file = next(source_iter, None)
@@ -330,6 +367,26 @@ class ProducerThread(threading.Thread):
                 if self.shutdown_event.is_set():
                     logger.info("ProducerThread: Shutdown event detected, stopping file enumeration")
                     break
+
+                if source_file is not None and source_file.unreadable:
+                    if not self.delete_unmatched_files:
+                        source_file = next(source_iter, None)
+                        continue
+                    source_root = os.path.normpath(self.source_path)
+                    source_prefix = source_file.key.removeprefix(source_root + "/")
+                    target_prefix = os.path.join(self.target_path.rstrip("/"), source_prefix)
+                    if self.target_client._is_posix_file_storage_provider():
+                        target_prefix = os.path.normpath(target_prefix) + "/"
+                    if target_file is None:
+                        source_file = next(source_iter, None)
+                    elif target_file.key.startswith(target_prefix):
+                        target_file = next(target_iter, None)
+                    elif target_file.key < target_prefix:
+                        self._delete_unmatched(target_file, target_file.key[len(self.target_path) :].lstrip("/"))
+                        target_file = next(target_iter, None)
+                    else:
+                        source_file = next(source_iter, None)
+                    continue
 
                 # Update progress and count each pair (or single) considered for syncing
                 self.progress.update_total(self.total_work_units)
@@ -354,11 +411,7 @@ class ProducerThread(threading.Thread):
                             self.total_work_units += 1
                         source_file = next(source_iter, None)
                     elif source_key > target_key:
-                        if self.delete_unmatched_files and (
-                            not self.pattern_matcher or self.pattern_matcher.should_include_file(target_key)
-                        ):
-                            self._enqueue_operation(OperationType.DELETE, target_file)
-                            self.total_work_units += 1
+                        self._delete_unmatched(target_file, target_key)
                         target_file = next(target_iter, None)  # Skip unmatched target file
                     else:
                         # Both exist, compare metadata
@@ -390,15 +443,7 @@ class ProducerThread(threading.Thread):
                     target_key = target_file.key[len(self.target_path) :].lstrip("/")
 
                     # Skip hidden files and directories
-                    if self._is_hidden(target_key):
-                        target_file = next(target_iter, None)
-                        continue
-
-                    if self.delete_unmatched_files and (
-                        not self.pattern_matcher or self.pattern_matcher.should_include_file(target_key)
-                    ):
-                        self._enqueue_operation(OperationType.DELETE, target_file)
-                        self.total_work_units += 1
+                    self._delete_unmatched(target_file, target_key)
                     target_file = next(target_iter, None)
 
             self.progress.update_total(self.total_work_units)
