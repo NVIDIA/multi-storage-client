@@ -179,15 +179,18 @@ class ReplicaManager:
                 except OSError as e:
                     logger.warning(f"Failed to delete temp file {local_file_path}: {e}")
 
-    def delete_from_replicas(self, path: str) -> None:
+    def delete_from_replicas(self, path: str, recursive: bool = False) -> None:
         """Delete the file from replicas.
 
         :param path: path to the file to delete
+        :param recursive: also delete a directory at the path, and ignore replicas that have nothing there
         """
         for replica_client in self._storage_client._replicas:
             if replica_client not in self._storage_client.writable_replicas:
                 continue
             try:
-                replica_client.delete(path)
+                replica_client.delete(path, recursive=recursive)
             except Exception as e:
+                if recursive and isinstance(e, FileNotFoundError):
+                    continue
                 logger.error(f"Failed to delete from replica {replica_client.profile}: {e}")

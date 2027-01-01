@@ -582,4 +582,15 @@ class PosixFileStorageProvider(BaseStorageProvider):
 
     def rmtree(self, path: str) -> None:
         path = self._prepend_base_path(path)
-        shutil.rmtree(path)
+        link_path = path.rstrip("/")
+        if not os.path.islink(link_path):
+            shutil.rmtree(path)
+        elif link_path != self._base_path.rstrip("/"):
+            os.unlink(link_path)
+        else:
+            # The base path is a symlink. Keep it and its directory, and delete only what is inside.
+            for entry in list(os.scandir(path)):
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.path)
+                else:
+                    os.unlink(entry.path)

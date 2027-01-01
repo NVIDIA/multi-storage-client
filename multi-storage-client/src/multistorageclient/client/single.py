@@ -865,27 +865,44 @@ class SingleStorageClient(AbstractStorageClient):
         Deletes an object at the specified path.
 
         :param path: The logical path of the object or directory to delete.
-        :param recursive: Whether to delete objects in the path recursively.
+        :param recursive: Whether to delete objects in the path recursively. On POSIX profiles without a metadata
+            provider, symlinks are removed and not followed. Their copies in writable replicas are deleted.
         """
         self._ensure_writable()
-        obj_metadata = self.info(path)
+        try:
+            obj_metadata = self.info(path)
+        except FileNotFoundError:
+            # Replicas can hold copies of the files behind the link, which cannot be listed anymore.
+            if self._replica_manager or not self._is_broken_symlink(path):
+                raise
+            cast(PosixFileStorageProvider, self._storage_provider).rmtree(path)
+            return
         is_dir = obj_metadata and obj_metadata.type == "directory"
         is_file = obj_metadata and obj_metadata.type == "file"
         if recursive and is_dir:
-            self.sync_from(
-                cast(AbstractStorageClient, NullStorageClient()),
-                path,
-                path,
-                delete_unmatched_files=True,
-                ignore_hidden=False,
-                num_worker_processes=1,
-                description="Deleting",
-            )
-            # If this is a posix storage provider, we need to also delete remaining directory stubs.
-            # TODO: Notify metadata provider of the changes.
-            if self._is_posix_file_storage_provider():
-                posix_storage_provider = cast(PosixFileStorageProvider, self._storage_provider)
-                posix_storage_provider.rmtree(path)
+            skipped = self._list_skipped_by_delete(path) if self._replica_manager else {}
+            try:
+                self.sync_from(
+                    cast(AbstractStorageClient, NullStorageClient()),
+                    path,
+                    path,
+                    delete_unmatched_files=True,
+                    ignore_hidden=False,
+                    num_worker_processes=1,
+                    description="Deleting",
+                    symlink_handling=SymlinkHandling.SKIP,
+                )
+                # If this is a posix storage provider, we need to also delete remaining directory stubs.
+                # TODO: Notify metadata provider of the changes.
+                if self._is_posix_file_storage_provider():
+                    cast(PosixFileStorageProvider, self._storage_provider).rmtree(path)
+            finally:
+                if self._replica_manager:
+                    # The sync above skips symlinks, but replicas can hold them or copies of the files behind them.
+                    # If the delete failed, a symlink that is still there keeps its copies until the next try.
+                    for key, physical_path in skipped.items():
+                        if not os.path.lexists(physical_path):
+                            self._replica_manager.delete_from_replicas(key, recursive=True)
             return
         else:
             # 1) If path is a file: delete the file
@@ -1222,6 +1239,35 @@ class SingleStorageClient(AbstractStorageClient):
         self._ensure_path_export_allowed()
         realpath = self._metadata_provider.realpath(path).physical_path if self._metadata_provider else path
         return cast(PosixFileStorageProvider, self._storage_provider)._prepend_base_path(realpath)
+
+    def _list_skipped_by_delete(self, path: str) -> dict[str, str]:
+        """
+        Map the keys that a listing with ``SymlinkHandling.SKIP`` leaves out to their physical paths.
+
+        These are the symlinks, also broken ones, and all files if the path is a base path that is a symlink.
+        Empty for storage other than POSIX and with a metadata provider.
+        """
+        if self._metadata_provider or not self._is_posix_file_storage_provider():
+            return {}
+        provider = cast(PosixFileStorageProvider, self._storage_provider)
+        root = provider._prepend_base_path(path).rstrip("/")
+        base_path = provider._prepend_base_path("")
+        root_is_symlink = os.path.islink(root)
+        if root_is_symlink and root != base_path.rstrip("/"):
+            return {path.rstrip("/"): root}
+        return {
+            os.path.relpath(full_path, base_path): full_path
+            for directory, directories, files in os.walk(root)
+            for full_path in (os.path.join(directory, name) for name in directories + files)
+            if os.path.islink(full_path) or (root_is_symlink and not os.path.isdir(full_path))
+        }
+
+    def _is_broken_symlink(self, path: str) -> bool:
+        """Whether the path is a symlink to a missing target, on POSIX storage without a metadata provider."""
+        if self._metadata_provider or not self._is_posix_file_storage_provider():
+            return False
+        physical_path = cast(PosixFileStorageProvider, self._storage_provider)._prepend_base_path(path)
+        return os.path.islink(physical_path) and not os.path.exists(physical_path)
 
     def is_file(self, path: str) -> bool:
         """

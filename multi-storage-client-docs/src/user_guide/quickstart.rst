@@ -289,7 +289,10 @@ is resolved as ``msc://profile/path/to/object.bin``.
 See :py:mod:`multistorageclient` for all shortcut methods.
 
 Recursive deletion with ``msc.delete(url, recursive=True)`` includes hidden files
-such as ``.metadata`` and files inside hidden directories.
+such as ``.metadata`` and files inside hidden directories. POSIX
+profiles without a metadata provider remove symlinks and do not follow them, so
+files outside the directory are kept. Replicas can hold copies of the files behind
+a symlink. These copies are deleted from writable replicas.
 
 Google Cloud Storage uploads and downloads using ``io.StringIO`` encode and
 decode UTF-8, including multipart transfers, independently of the system locale.

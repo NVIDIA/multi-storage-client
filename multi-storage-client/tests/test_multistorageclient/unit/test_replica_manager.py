@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
 import os
 import tempfile
 import time
@@ -23,7 +24,9 @@ from unittest.mock import patch
 import pytest
 
 from multistorageclient import StorageClient, StorageClientConfig
-from multistorageclient.types import ExecutionMode, Range
+from multistorageclient.client.single import SingleStorageClient
+from multistorageclient.providers.posix_file import PosixFileStorageProvider
+from multistorageclient.types import ExecutionMode, Range, SymlinkHandling
 from test_multistorageclient.unit.utils import tempdatastore
 from test_multistorageclient.utils.wait import wait
 
@@ -605,6 +608,223 @@ def test_storage_client_delete_with_multiple_replicas() -> None:
         assert not origin_client.is_file(test_file_path), f"File {test_file_path} should be deleted from origin"
         assert not replica1_client.is_file(test_file_path), f"File {test_file_path} should be deleted from replica1"
         assert not replica2_client.is_file(test_file_path), f"File {test_file_path} should be deleted from replica2"
+
+
+def test_recursive_delete_with_symlink_and_replica() -> None:
+    """Keep the link target in the origin, and delete the copies made through the link from the replica."""
+    with (
+        tempdatastore.TemporaryPOSIXDirectory() as origin_store,
+        tempdatastore.TemporaryPOSIXDirectory() as replica_store,
+    ):
+        config = create_basic_replica_config(origin_store, replica_store)
+        origin_client, replica_aware_client = create_test_clients(config)
+        replica_client = replica_aware_client.replicas[0]
+
+        origin_client.write("shared/kept.bin", b"kept")
+        origin_client.write("run/own.bin", b"own")
+        origin_client.make_symlink("run/link", "shared")
+        origin_client.make_symlink("run/file-link.bin", "run/own.bin")
+        replica_aware_client.sync_replicas("", execution_mode=ExecutionMode.LOCAL)
+        assert replica_client.is_file("run/link/kept.bin")
+
+        replica_client.write("run/replica-only.bin", b"replica only")
+
+        replica_aware_client.delete("run", recursive=True)
+
+        assert replica_client.is_file("run/replica-only.bin")
+        for client in (origin_client, replica_client):
+            assert client.read("shared/kept.bin") == b"kept"
+            assert not client.is_file("run/own.bin")
+            assert not client.is_file("run/link/kept.bin")
+            file_link = client.get_posix_path("run/file-link.bin")
+            assert file_link is not None
+            assert not os.path.lexists(file_link)
+
+
+@pytest.mark.parametrize("link", ["a-link", "z-link"])
+def test_recursive_delete_with_symlink_in_replica(link: str) -> None:
+    """Leave no broken link in a replica that holds the link itself."""
+    with (
+        tempdatastore.TemporaryPOSIXDirectory() as origin_store,
+        tempdatastore.TemporaryPOSIXDirectory() as replica_store,
+    ):
+        config = create_basic_replica_config(origin_store, replica_store)
+        origin_client, replica_aware_client = create_test_clients(config)
+        replica_client = replica_aware_client.replicas[0]
+
+        origin_client.write("run/own.bin", b"own")
+        origin_client.make_symlink(f"run/{link}", "run/own.bin")
+        origin_client.make_symlink("run/b-link", f"run/{link}")
+        replica_aware_client.sync_replicas(
+            "", execution_mode=ExecutionMode.LOCAL, symlink_handling=SymlinkHandling.PRESERVE
+        )
+
+        replica_aware_client.delete("run", recursive=True)
+
+        for name in (link, "b-link"):
+            replica_link = replica_client.get_posix_path(f"run/{name}")
+            assert replica_link is not None
+            assert not os.path.lexists(replica_link)
+        assert list(replica_client.list("")) == []
+
+
+def test_recursive_delete_of_broken_symlink_with_replica_raises() -> None:
+    """Do not report success while the replica still has copies of the files behind the link."""
+    with (
+        tempdatastore.TemporaryPOSIXDirectory() as origin_store,
+        tempdatastore.TemporaryPOSIXDirectory() as replica_store,
+    ):
+        origin_client, replica_aware_client = create_test_clients(
+            create_basic_replica_config(origin_store, replica_store)
+        )
+        origin_client.write("shared/file.bin", b"data")
+        origin_client.make_symlink("link", "shared")
+        replica_aware_client.sync_replicas("", execution_mode=ExecutionMode.LOCAL)
+        replica_aware_client.delete("shared", recursive=True)
+
+        with pytest.raises(FileNotFoundError):
+            replica_aware_client.delete("link", recursive=True)
+
+        link = origin_client.get_posix_path("link")
+        assert link is not None
+        assert os.path.islink(link)
+
+
+@pytest.mark.parametrize("target", ["run/a/own.bin", "run/a"])
+@pytest.mark.parametrize("symlink_handling", [SymlinkHandling.FOLLOW, SymlinkHandling.PRESERVE])
+def test_recursive_delete_can_be_repeated_after_failure_with_replica(target: str, symlink_handling) -> None:
+    """Keep the copies while the symlink is there, and delete them on the second try, also if the first one broke it."""
+    with (
+        tempdatastore.TemporaryPOSIXDirectory() as origin_store,
+        tempdatastore.TemporaryPOSIXDirectory() as replica_store,
+    ):
+        config = create_basic_replica_config(origin_store, replica_store)
+        origin_client, replica_aware_client = create_test_clients(config)
+        replica_client = replica_aware_client.replicas[0]
+
+        origin_client.write("run/a/own.bin", b"own")
+        origin_client.make_symlink("run/link", target)
+        replica_aware_client.sync_replicas("", execution_mode=ExecutionMode.LOCAL, symlink_handling=symlink_handling)
+
+        def fail_after_deleting_a_file(*args, **kwargs):
+            origin_client.delete("run/a/own.bin")
+            raise PermissionError("simulated")
+
+        failing_sync = patch.object(SingleStorageClient, "sync_from", side_effect=fail_after_deleting_a_file)
+        origin_path = origin_client.get_posix_path("run")
+        replica_link = replica_client.get_posix_path("run/link")
+        assert origin_path is not None and replica_link is not None
+
+        with failing_sync, pytest.raises(PermissionError):
+            replica_aware_client.delete("run", recursive=True)
+        assert os.path.lexists(replica_link)
+
+        replica_aware_client.delete("run", recursive=True)
+        assert not os.path.exists(origin_path)
+        assert not os.path.lexists(replica_link)
+
+
+def test_recursive_delete_that_fails_after_removing_symlink_with_replica() -> None:
+    """Delete the copies of a symlink that is gone, because the next try cannot find it anymore."""
+    with (
+        tempdatastore.TemporaryPOSIXDirectory() as origin_store,
+        tempdatastore.TemporaryPOSIXDirectory() as replica_store,
+    ):
+        config = create_basic_replica_config(origin_store, replica_store)
+        origin_client, replica_aware_client = create_test_clients(config)
+        replica_client = replica_aware_client.replicas[0]
+
+        origin_client.write("shared/file.bin", b"data")
+        origin_client.make_symlink("run/gone", "shared")
+        origin_client.make_symlink("run/left", "shared")
+        replica_aware_client.sync_replicas("", execution_mode=ExecutionMode.LOCAL)
+        link = origin_client.get_posix_path("run/gone")
+        assert link is not None
+
+        def fail_after_removing_a_symlink(*args, **kwargs):
+            os.unlink(link)
+            raise PermissionError("simulated")
+
+        failing_rmtree = patch.object(PosixFileStorageProvider, "rmtree", side_effect=fail_after_removing_a_symlink)
+        with failing_rmtree, pytest.raises(PermissionError):
+            replica_aware_client.delete("run", recursive=True)
+
+        assert not replica_client.is_file("run/gone/file.bin")
+        assert replica_client.is_file("run/left/file.bin")
+
+
+def test_recursive_delete_of_directory_with_broken_symlink_and_replica() -> None:
+    """Delete the copies made through a symlink that is broken now."""
+    with (
+        tempdatastore.TemporaryPOSIXDirectory() as origin_store,
+        tempdatastore.TemporaryPOSIXDirectory() as replica_store,
+    ):
+        config = create_basic_replica_config(origin_store, replica_store)
+        origin_client, replica_aware_client = create_test_clients(config)
+        replica_client = replica_aware_client.replicas[0]
+
+        origin_client.write("shared/file.bin", b"data")
+        origin_client.make_symlink("run/link", "shared")
+        replica_aware_client.sync_replicas("", execution_mode=ExecutionMode.LOCAL)
+        assert replica_client.is_file("run/link/file.bin")
+        origin_client.delete("shared", recursive=True)
+
+        replica_aware_client.delete("run", recursive=True)
+
+        assert list(origin_client.list("")) == []
+        assert not replica_client.is_file("run/link/file.bin")
+
+
+def test_recursive_delete_with_directory_symlink_in_replica_keeps_target() -> None:
+    """Remove a directory symlink from the replica without deleting the files behind it there."""
+    with (
+        tempdatastore.TemporaryPOSIXDirectory() as origin_store,
+        tempdatastore.TemporaryPOSIXDirectory() as replica_store,
+    ):
+        config = create_basic_replica_config(origin_store, replica_store)
+        origin_client, replica_aware_client = create_test_clients(config)
+        replica_client = replica_aware_client.replicas[0]
+
+        origin_client.write("shared/kept.bin", b"kept")
+        origin_client.make_symlink("run/link", "shared")
+        replica_aware_client.sync_replicas(
+            "", execution_mode=ExecutionMode.LOCAL, symlink_handling=SymlinkHandling.PRESERVE
+        )
+        replica_link = replica_client.get_posix_path("run/link")
+        assert replica_link is not None and os.path.islink(replica_link)
+
+        replica_aware_client.delete("run", recursive=True)
+
+        assert not os.path.lexists(replica_link)
+        for client in (origin_client, replica_client):
+            assert client.read("shared/kept.bin") == b"kept"
+
+
+@pytest.mark.parametrize("writable", [True, False])
+def test_recursive_delete_of_symlinked_base_path_and_replica(tmp_path, writable: bool) -> None:
+    """Delete a copy from the replica if its file is gone from the origin, also when removing the root raises."""
+    (tmp_path / "data").mkdir()
+    (tmp_path / "base").symlink_to("data")
+    with (
+        tempdatastore.TemporaryPOSIXDirectory() as origin_store,
+        tempdatastore.TemporaryPOSIXDirectory() as replica_store,
+    ):
+        config = create_basic_replica_config(origin_store, replica_store)
+        for profile in ("origin", "origin_with_replica"):
+            config["profiles"][profile]["storage_provider"]["options"]["base_path"] = str(tmp_path / "base")
+        origin_client, replica_aware_client = create_test_clients(config)
+        replica_client = replica_aware_client.replicas[0]
+
+        origin_client.write("own.bin", b"own")
+        replica_aware_client.sync_replicas("", execution_mode=ExecutionMode.LOCAL)
+        assert replica_client.is_file("own.bin")
+
+        rmtree = patch.object(PosixFileStorageProvider, "rmtree", side_effect=PermissionError)
+        with contextlib.nullcontext() if writable else rmtree, contextlib.suppress(PermissionError):
+            replica_aware_client.delete("", recursive=True)
+
+        assert (tmp_path / "data" / "own.bin").exists() is not writable
+        assert replica_client.is_file("own.bin") is not writable
 
 
 def test_read_only_replica_serves_reads_without_upload_or_delete(caplog: pytest.LogCaptureFixture) -> None:

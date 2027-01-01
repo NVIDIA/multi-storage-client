@@ -194,6 +194,24 @@ def test_make_symlink_directory_target():
         assert metadata.symlink_target is None
 
 
+def test_rmtree_keeps_symlinked_base_path(tmp_path):
+    """Deleting the root of a profile must not remove the link that is its base path."""
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "file.bin").write_bytes(b"data")
+    base_path = tmp_path / "base"
+    base_path.symlink_to("data")
+    provider = PosixFileStorageProvider(base_path=str(base_path))
+
+    (data / "nested").mkdir()
+    (data / "link").symlink_to("nested")
+
+    provider.rmtree("")
+
+    assert base_path.is_symlink()
+    assert list(data.iterdir()) == []
+
+
 def test_list_objects_with_paths():
     with tempfile.TemporaryDirectory() as temp_dir:
         # Create a test directory structure

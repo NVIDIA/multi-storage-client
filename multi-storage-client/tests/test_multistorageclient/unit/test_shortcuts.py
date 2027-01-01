@@ -381,6 +381,61 @@ def test_delete(file_storage_config):
             fp.read()
 
 
+def test_delete_recursive_keeps_symlink_targets(file_storage_config, tmp_path):
+    shared = tmp_path / "shared"
+    run = tmp_path / "run"
+    (run / "nested").mkdir(parents=True)
+    shared.mkdir()
+    (shared / "kept.bin").write_bytes(b"kept")
+    (run / "own.bin").write_bytes(b"own")
+    (run / "directory").symlink_to("../shared")
+    (run / "nested" / "absolute").symlink_to(shared)
+    (run / "file.bin").symlink_to("../shared/kept.bin")
+
+    msc.delete(str(run), recursive=True)
+
+    assert not run.exists()
+    assert (shared / "kept.bin").read_bytes() == b"kept"
+
+
+def test_delete_recursive_with_broken_symlink(file_storage_config, tmp_path):
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "broken").symlink_to("missing")
+
+    msc.delete(str(run), recursive=True)
+
+    assert not run.exists()
+
+
+@pytest.mark.parametrize("recursive", [True, False])
+def test_delete_recursive_or_not_removes_broken_symlink(file_storage_config, tmp_path, recursive):
+    link = tmp_path / "link"
+    link.symlink_to("missing")
+
+    msc.delete(str(link), recursive=recursive)
+
+    assert not os.path.lexists(link)
+    with pytest.raises(FileNotFoundError):
+        msc.delete(str(link), recursive=recursive)
+
+
+@pytest.mark.parametrize("suffix", ["", "/"])
+def test_delete_recursive_removes_symlink_and_keeps_target(file_storage_config, tmp_path, suffix):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "kept.bin").write_bytes(b"kept")
+    link = tmp_path / "link"
+    link.symlink_to("shared")
+
+    # msc.delete strips the slash, a direct call to the client keeps it.
+    client, path = msc.resolve_storage_client(str(link))
+    client.delete(f"{path}{suffix}", recursive=True)
+
+    assert not os.path.lexists(link)
+    assert (shared / "kept.bin").read_bytes() == b"kept"
+
+
 def test_is_empty(file_storage_config):
     assert msc.is_empty("/usr/bin") is False
     assert msc.is_empty("/tmp/dir/not/exist")
