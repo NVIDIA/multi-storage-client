@@ -14,7 +14,6 @@
 # limitations under the License.
 
 
-import contextlib
 import glob
 import os
 import tempfile
@@ -204,12 +203,13 @@ def test_rmtree_keeps_symlinked_base_path(tmp_path):
     base_path.symlink_to("data")
     provider = PosixFileStorageProvider(base_path=str(base_path))
 
-    # Linux raises after emptying the directory. macOS removes the directory and does not raise.
-    with contextlib.suppress(OSError):
-        provider.rmtree("")
+    (data / "nested").mkdir()
+    (data / "link").symlink_to("nested")
+
+    provider.rmtree("")
 
     assert base_path.is_symlink()
-    assert not (data / "file.bin").exists()
+    assert list(data.iterdir()) == []
 
 
 def test_list_objects_with_paths():

@@ -444,7 +444,7 @@ class StorageClient(AbstractStorageClient):
 
         :param path: The logical path of the object to delete.
         :param recursive: When True, delete directory and all its contents recursively. On POSIX profiles without a
-            metadata provider, symlinks are removed and not followed. This does not apply to replicas.
+            metadata provider, symlinks are removed and not followed. Their copies in writable replicas are deleted.
         :raises FileNotFoundError: If the file or directory does not exist.
         :raises NotImplementedError: If delete operations are not supported (e.g., CompositeStorageClient).
         """

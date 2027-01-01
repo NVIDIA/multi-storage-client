@@ -720,7 +720,7 @@ def delete(url: str, recursive: bool = False) -> None:
 
     :param url: The URL of the object to delete. (example: ``msc://profile/prefix/file.txt``)
     :param recursive: Whether to delete objects in the path recursively. On POSIX profiles without a metadata provider,
-        symlinks are removed and not followed. This does not apply to replicas.
+        symlinks are removed and not followed. Their copies in writable replicas are deleted.
     """
     client, path = resolve_storage_client(url)
     client.delete(path, recursive=recursive)
