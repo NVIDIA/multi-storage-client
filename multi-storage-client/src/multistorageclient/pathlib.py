@@ -35,6 +35,11 @@ def _escape_key(key: str) -> str:
     return escape(key).replace("\\", r"[\\]")
 
 
+def _path_key(path: PurePosixPath) -> str:
+    # The profile root is an empty path, which str() turns into ".". Object storage would look up a literal "." key.
+    return str(path) if path.parts else ""
+
+
 class StatResult:
     """
     A stat-like result object that mimics os.stat_result for remote storage paths.
@@ -122,7 +127,7 @@ class MultiStoragePath:
         self._internal_path = PurePosixPath(key)
         if client.is_default_profile():
             self._internal_path = PurePosixPath("/") / self._internal_path
-        self._key = str(self._internal_path)
+        self._key = _path_key(self._internal_path)
 
     def _set_reference(self, client: StorageClient, key: str, profile: str) -> None:
         self._storage_client = client
@@ -240,7 +245,7 @@ class MultiStoragePath:
         self._is_reference = False
         self._path = state["_path"]
         self._internal_path = state["_internal_path"]
-        self._key = str(self._internal_path)
+        self._key = _path_key(self._internal_path)
         self._storage_client, _ = resolve_storage_client(self._path)
         self._profile = self._storage_client.profile
 
