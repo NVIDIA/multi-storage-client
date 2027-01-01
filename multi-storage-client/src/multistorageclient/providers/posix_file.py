@@ -18,10 +18,12 @@ import json
 import logging
 import os
 import shutil
+import stat
 import tempfile
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from enum import Enum
+from functools import partial
 from io import BytesIO, StringIO
 from typing import IO, Any, TypeVar
 
@@ -271,12 +273,19 @@ class PosixFileStorageProvider(BaseStorageProvider):
         end_at: str | None = None,
         include_directories: bool = False,
         symlink_handling: SymlinkHandling = SymlinkHandling.FOLLOW,
+        known_directory: bool = False,
     ) -> Iterator[ObjectMetadata]:
         start_after = os.path.relpath(start_after, self._base_path) if start_after else None
         end_at = os.path.relpath(end_at, self._base_path) if end_at else None
 
         def _invoke_api() -> Iterator[ObjectMetadata]:
             symlink_path = path.rstrip("/") or path
+            if known_directory:
+                try:
+                    os.stat(path)
+                except OSError as error:
+                    yield self._unreadable_directory(symlink_path, error)
+                    return
             if os.path.islink(symlink_path):
                 if symlink_handling == SymlinkHandling.SKIP:
                     return
@@ -301,7 +310,7 @@ class PosixFileStorageProvider(BaseStorageProvider):
                     )
                     return
 
-            if os.path.isfile(path):
+            if not known_directory and os.path.isfile(path):
                 relative_path = os.path.relpath(path, self._base_path)
                 if (start_after is None or relative_path > start_after) and (end_at is None or relative_path <= end_at):
                     yield ObjectMetadata(
@@ -310,12 +319,49 @@ class PosixFileStorageProvider(BaseStorageProvider):
                         last_modified=datetime.fromtimestamp(os.path.getmtime(path), tz=UTC),
                     )
             dir_path = path.rstrip("/") + "/"
-            if not os.path.isdir(dir_path):
+            if not known_directory and not os.path.isdir(dir_path):
                 return
 
-            yield from self._explore_directory(dir_path, start_after, end_at, include_directories, symlink_handling)
+            for obj in self._explore_directory(dir_path, start_after, end_at, include_directories, symlink_handling):
+                if obj.unreadable and (
+                    (start_after is not None and obj.key <= start_after) or (end_at is not None and obj.key > end_at)
+                ):
+                    continue
+                yield obj
 
         return self._translate_errors(_invoke_api, operation="LIST", path=path)
+
+    def _list_sync_source(
+        self, path: str, symlink_handling: SymlinkHandling, parallel: bool, show_attributes: bool
+    ) -> Iterator[ObjectMetadata]:
+        """Check for missing or unreadable roots while listing a source for deletion."""
+        path = path.rstrip("/")
+        physical_path = self._prepend_base_path(path).rstrip("/") or "/"
+        if parallel:
+            objects = self.list_objects_recursive(path, symlink_handling=symlink_handling)
+        else:
+            objects = self.list_objects(path, symlink_handling=symlink_handling)
+
+        root = os.path.relpath(physical_path, self._base_path)
+        found = False
+        for obj in objects:
+            found = True
+            if obj.unreadable:
+                if obj.key.rstrip("/") == root:
+                    raise OSError(f"Cannot list the POSIX sync source directory: {physical_path!r}")
+            elif show_attributes:
+                obj = self.get_object_metadata(obj.key)
+            yield obj
+
+        if not found:
+            mode = os.stat(physical_path).st_mode
+            if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                raise ValueError(f"Sync source must be a POSIX file or directory: {physical_path!r}")
+            if os.path.islink(physical_path) and (
+                symlink_handling == SymlinkHandling.SKIP
+                or self._validate_symlink_target(physical_path, symlink_handling) is None
+            ):
+                raise ValueError(f"Cannot delete unmatched files when the source symlink is skipped: {physical_path!r}")
 
     @property
     def supports_parallel_listing(self) -> bool:
@@ -326,16 +372,32 @@ class PosixFileStorageProvider(BaseStorageProvider):
         """
         return True
 
-    def _shallow_list(self, path: str, symlink_handling: SymlinkHandling) -> tuple[list[str], list[ObjectMetadata]]:
+    def _expand_listing_prefix(
+        self, prefix: str, symlink_handling: SymlinkHandling
+    ) -> tuple[list[str], list[ObjectMetadata]]:
+        if (
+            type(self) is PosixFileStorageProvider
+            and "_list_objects" not in vars(self)
+            and "_shallow_list" not in vars(self)
+        ):
+            return self._shallow_list(prefix, symlink_handling, known_directory=True)
+        return self._shallow_list(prefix, symlink_handling)
+
+    def _shallow_list(
+        self, path: str, symlink_handling: SymlinkHandling, known_directory: bool = False
+    ) -> tuple[list[str], list[ObjectMetadata]]:
         """
         Adapt POSIX relative listing keys to the full-key contract expected by the recursive listing heap.
         """
         prefixes: list[str] = []
         objects: list[ObjectMetadata] = []
 
-        for item in self._list_objects(path, include_directories=True, symlink_handling=symlink_handling):
+        listing = self._list_objects
+        if known_directory:
+            listing = partial(listing, known_directory=True)
+        for item in listing(path, include_directories=True, symlink_handling=symlink_handling):
             full_key = self._prepend_base_path(item.key)
-            if item.type == "directory" and item.symlink_target is None:
+            if item.type == "directory" and item.symlink_target is None and not item.unreadable:
                 child_prefix = full_key + "/"
                 if child_prefix != path.rstrip("/") + "/":
                     prefixes.append(child_prefix)
@@ -400,6 +462,16 @@ class PosixFileStorageProvider(BaseStorageProvider):
         target_type = "directory" if os.path.isdir(full_path) else "file"
         return relative_target, target_type
 
+    def _unreadable_directory(self, path: str, error: OSError) -> ObjectMetadata:
+        logger.warning("Failed to list contents of %s, caused by: %s", path, error)
+        return ObjectMetadata(
+            key=os.path.relpath(path, self._base_path) + "/",
+            content_length=0,
+            last_modified=AWARE_DATETIME_MIN,
+            type="directory",
+            unreadable=True,
+        )
+
     def _explore_directory(
         self,
         dir_path: str,
@@ -419,103 +491,112 @@ class PosixFileStorageProvider(BaseStorageProvider):
         """
         try:
             dir_entries = os.listdir(dir_path)
-            dir_entries.sort()
-
-            entries: list[tuple[str, str, _EntryType]] = []
-            symlink_info: dict[str, tuple[str, str]] = {}
-
-            for entry in dir_entries:
-                full_path = os.path.join(dir_path, entry)
-                is_link = os.path.islink(full_path)
-
-                if is_link and symlink_handling == SymlinkHandling.SKIP:
-                    continue
-
-                if is_link and symlink_handling in (SymlinkHandling.PRESERVE, SymlinkHandling.PRESERVE_STRICT):
-                    relative_path = self._validate_symlink_target(full_path, symlink_handling)
-                    if relative_path is None:
-                        continue
-
-                    relative_target, target_type = self._get_symlink_target_info(full_path)
-
-                    if (start_after is None or start_after < relative_path) and (
-                        end_at is None or relative_path <= end_at
-                    ):
-                        entries.append((relative_path, full_path, _EntryType.SYMLINK))
-                        symlink_info[relative_path] = (relative_target, target_type)
-                    continue
-
-                if is_link and symlink_handling in (SymlinkHandling.FOLLOW, SymlinkHandling.FOLLOW_STRICT):
-                    relative_path = self._validate_symlink_target(full_path, symlink_handling)
-                    if relative_path is None:
-                        continue
-
-                relative_path = os.path.relpath(full_path, self._base_path)
-
-                if end_at is not None and relative_path > end_at:
-                    continue
-                if start_after is None or relative_path > start_after:
-                    if os.path.isfile(full_path):
-                        entries.append((relative_path, full_path, _EntryType.FILE))
-                        continue
-                elif include_directories:
-                    continue
-                else:
-                    descendant_prefix = relative_path + "/"
-                    if descendant_prefix < start_after and not start_after.startswith(descendant_prefix):
-                        continue
-
-                if os.path.isdir(full_path):
-                    entry_type = _EntryType.DIRECTORY if include_directories else _EntryType.DIRECTORY_TO_EXPLORE
-                    entries.append((relative_path, full_path, entry_type))
-
-            # Sort keys must mirror the keys S3 ``list_objects_v2`` would return so POSIX
-            # listings stay in the same raw-UTF-8-byte order. For directories (expanded or
-            # returned as-is) the emitted keys live under ``<name>/``, so the trailing
-            # delimiter must be part of the sort key. Otherwise the bare name ``a`` sorts
-            # before sibling file ``a.txt`` (since ``""`` < ``".txt"``), but S3 orders the
-            # nested key ``a/b.txt`` *after* ``a.txt`` because ``.`` (0x2E) < ``/`` (0x2F).
-            def _sort_key(entry: tuple[str, str, _EntryType]) -> str:
-                relative, _, entry_type = entry
-                if entry_type in (_EntryType.DIRECTORY, _EntryType.DIRECTORY_TO_EXPLORE):
-                    return relative + "/"
-                return relative
-
-            entries.sort(key=_sort_key)
-
-            for relative_path, full_path, entry_type in entries:
-                if entry_type == _EntryType.FILE:
-                    yield ObjectMetadata(
-                        key=relative_path,
-                        content_length=os.path.getsize(full_path),
-                        last_modified=datetime.fromtimestamp(os.path.getmtime(full_path), tz=UTC),
-                    )
-                elif entry_type == _EntryType.DIRECTORY:
-                    yield ObjectMetadata(
-                        key=relative_path,
-                        content_length=0,
-                        type="directory",
-                        last_modified=AWARE_DATETIME_MIN,
-                    )
-                elif entry_type == _EntryType.DIRECTORY_TO_EXPLORE:
-                    yield from self._explore_directory(
-                        full_path, start_after, end_at, include_directories, symlink_handling
-                    )
-                elif entry_type == _EntryType.SYMLINK:
-                    relative_target, target_type = symlink_info[relative_path]
-                    yield ObjectMetadata(
-                        key=relative_path,
-                        content_length=0,
-                        last_modified=datetime.fromtimestamp(os.path.getmtime(full_path), tz=UTC),
-                        type=target_type,
-                        symlink_target=relative_target,
-                    )
-
-        except FileNotFoundError:
-            raise
-        except (OSError, PermissionError) as e:
-            logger.warning(f"Failed to list contents of {dir_path}, caused by: {e}")
+        except OSError as error:
+            yield self._unreadable_directory(dir_path, error)
             return
+
+        dir_entries.sort()
+        entries: list[tuple[str, str, _EntryType]] = []
+        symlink_info: dict[str, tuple[str, str]] = {}
+
+        for entry in dir_entries:
+            full_path = os.path.join(dir_path, entry)
+            try:
+                entry_stat = os.lstat(full_path)
+            except OSError as error:
+                yield self._unreadable_directory(dir_path, error)
+                return
+            is_link = stat.S_ISLNK(entry_stat.st_mode)
+
+            if is_link and symlink_handling == SymlinkHandling.SKIP:
+                continue
+
+            if is_link and symlink_handling in (SymlinkHandling.PRESERVE, SymlinkHandling.PRESERVE_STRICT):
+                relative_path = self._validate_symlink_target(full_path, symlink_handling)
+                if relative_path is None:
+                    continue
+
+                relative_target, target_type = self._get_symlink_target_info(full_path)
+
+                if (start_after is None or start_after < relative_path) and (end_at is None or relative_path <= end_at):
+                    entries.append((relative_path, full_path, _EntryType.SYMLINK))
+                    symlink_info[relative_path] = (relative_target, target_type)
+                continue
+
+            if is_link and symlink_handling in (SymlinkHandling.FOLLOW, SymlinkHandling.FOLLOW_STRICT):
+                relative_path = self._validate_symlink_target(full_path, symlink_handling)
+                if relative_path is None:
+                    continue
+
+            if is_link:
+                try:
+                    entry_stat = os.stat(full_path)
+                except OSError as error:
+                    yield self._unreadable_directory(dir_path, error)
+                    return
+            mode = entry_stat.st_mode
+            relative_path = os.path.relpath(full_path, self._base_path)
+
+            if end_at is not None and relative_path > end_at:
+                continue
+            if start_after is None or relative_path > start_after:
+                is_file = stat.S_ISREG(mode)
+                if is_file:
+                    entries.append((relative_path, full_path, _EntryType.FILE))
+                    continue
+            elif include_directories:
+                continue
+            else:
+                descendant_prefix = relative_path + "/"
+                if descendant_prefix < start_after and not start_after.startswith(descendant_prefix):
+                    continue
+
+            is_dir = stat.S_ISDIR(mode)
+            if is_dir:
+                entry_type = _EntryType.DIRECTORY if include_directories else _EntryType.DIRECTORY_TO_EXPLORE
+                entries.append((relative_path, full_path, entry_type))
+
+        # Sort keys must mirror the keys S3 ``list_objects_v2`` would return so POSIX
+        # listings stay in the same raw-UTF-8-byte order. For directories (expanded or
+        # returned as-is) the emitted keys live under ``<name>/``, so the trailing
+        # delimiter must be part of the sort key. Otherwise the bare name ``a`` sorts
+        # before sibling file ``a.txt`` (since ``""`` < ``".txt"``), but S3 orders the
+        # nested key ``a/b.txt`` *after* ``a.txt`` because ``.`` (0x2E) < ``/`` (0x2F).
+        def _sort_key(entry: tuple[str, str, _EntryType]) -> str:
+            relative, _, entry_type = entry
+            if entry_type in (_EntryType.DIRECTORY, _EntryType.DIRECTORY_TO_EXPLORE):
+                return relative + "/"
+            return relative
+
+        entries.sort(key=_sort_key)
+
+        for relative_path, full_path, entry_type in entries:
+            if entry_type == _EntryType.FILE:
+                yield ObjectMetadata(
+                    key=relative_path,
+                    content_length=os.path.getsize(full_path),
+                    last_modified=datetime.fromtimestamp(os.path.getmtime(full_path), tz=UTC),
+                )
+            elif entry_type == _EntryType.DIRECTORY:
+                yield ObjectMetadata(
+                    key=relative_path,
+                    content_length=0,
+                    type="directory",
+                    last_modified=AWARE_DATETIME_MIN,
+                )
+            elif entry_type == _EntryType.DIRECTORY_TO_EXPLORE:
+                yield from self._explore_directory(
+                    full_path, start_after, end_at, include_directories, symlink_handling
+                )
+            elif entry_type == _EntryType.SYMLINK:
+                relative_target, target_type = symlink_info[relative_path]
+                yield ObjectMetadata(
+                    key=relative_path,
+                    content_length=0,
+                    last_modified=datetime.fromtimestamp(os.path.getmtime(full_path), tz=UTC),
+                    type=target_type,
+                    symlink_target=relative_target,
+                )
 
     def _upload_file(self, remote_path: str, f: str | IO, attributes: dict[str, str] | None = None) -> int:
         safe_makedirs(os.path.dirname(remote_path))

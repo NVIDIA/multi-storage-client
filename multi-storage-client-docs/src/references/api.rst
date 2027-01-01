@@ -81,6 +81,10 @@ Types
 ``ObjectMetadata.replace(**changes) -> Self`` preserves the concrete metadata
 subclass in both its return annotation and the returned shallow copy.
 
+POSIX listings return directory metadata with ``ObjectMetadata.unreadable=True``
+when MSC cannot list the directory's contents. Recursive listings include these
+entries alongside readable files. The field defaults to ``False``.
+
 .. automodule:: multistorageclient.types
    :members:
    :undoc-members:

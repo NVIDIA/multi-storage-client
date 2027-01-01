@@ -109,6 +109,8 @@ msc ls
 
 The ``msc ls`` command lists files and directories in a storage service. It supports various options for filtering and displaying the results.
 
+If MSC tries to list a POSIX directory and cannot read its contents, it displays the directory with an ``[unreadable]`` label and logs the reason.
+
 .. code-block:: text
   :caption: ls command help output
 
@@ -394,6 +396,10 @@ Sync with cleanup (removes files in target not in source):
   $ msc sync msc://source-profile/data --target-url msc://target-profile/data --delete-unmatched-files
 
 When ``--include`` or ``--exclude`` patterns are given, ``--delete-unmatched-files`` only deletes target files that the patterns include. Target files that the patterns exclude are kept.
+
+If MSC cannot list a subdirectory in a POSIX source, it logs the error and skips deletion for keys under the matching target prefix. For example, if it cannot read ``source/private/``, sync skips deletion under ``target/private/`` and continues syncing the rest of the source.
+This protection compares target keys. A POSIX directory symlink can give a file a second key outside the protected prefix.
+If the POSIX source path is missing or MSC cannot list the source directory itself, the sync fails before deleting target files. A readable empty directory can still clear the target.
 
 The sync operation uses a parallel processing architecture with producer/consumer threads and multiple worker processes to maximize throughput. It efficiently compares files using metadata and only transfers files that have changed or are missing.
 

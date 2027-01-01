@@ -73,6 +73,37 @@ class RecordingProgress:
         pass
 
 
+def test_unreadable_prefix_uses_raw_target_order():
+    source, target = MockStorageClient(), MockStorageClient()
+    timestamp = datetime(2025, 1, 1, tzinfo=UTC)
+    source.list = lambda **kwargs: iter([ObjectMetadata("source/b/", 0, timestamp, type="directory", unreadable=True)])
+    target.list = lambda **kwargs: iter(
+        [
+            *[ObjectMetadata(key, 1, timestamp) for key in ("dest//z", "dest/b.txt", "dest/b/keep", "dest/b2/old")],
+            ObjectMetadata("dest/c/", 0, timestamp, type="directory", unreadable=True),
+        ]
+    )
+    file_queue = queue.Queue()
+    producer = ProducerThread(
+        source_client=cast(StorageClient, source),
+        source_path="source",
+        target_client=cast(StorageClient, target),
+        target_path="dest/",
+        progress=ProgressBar(desc="", show_progress=False),
+        file_queue=file_queue,
+        num_workers=1,
+        shutdown_event=threading.Event(),
+        delete_unmatched_files=True,
+    )
+    producer.run()
+
+    assert producer.error is None
+    batch = file_queue.get_nowait()
+    assert batch.operation == OperationType.DELETE
+    assert [target.key for target, _ in batch.items] == ["dest//z", "dest/b.txt", "dest/b2/old"]
+    assert file_queue.get_nowait().operation == OperationType.STOP
+
+
 def test_match_file_metadata_seconds_resolution():
     """_match_file_metadata compares last_modified at seconds resolution."""
     source_client = MockStorageClient()

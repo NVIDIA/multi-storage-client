@@ -175,6 +175,9 @@ class ObjectMetadata:
     #: See :meth:`encode_symlink_target` / :meth:`resolve_symlink_target`.
     symlink_target: str | None = field(default=None)
 
+    #: Whether the contents of this directory or prefix could not be listed.
+    unreadable: bool = field(default=False, kw_only=True)
+
     @staticmethod
     def from_dict(data: dict) -> ObjectMetadata:
         """
@@ -195,6 +198,7 @@ class ObjectMetadata:
                 storage_class=data.get("storage_class"),
                 metadata=data.get("metadata"),
                 symlink_target=data.get("symlink_target"),
+                unreadable=data.get("unreadable", False),
             )
         except KeyError as e:
             raise ValueError("Missing required field.") from e
@@ -205,6 +209,8 @@ class ObjectMetadata:
 
     def to_dict(self) -> dict:
         data = asdict(self)
+        if not self.unreadable:
+            del data["unreadable"]
         data["last_modified"] = self.last_modified.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         return {k: v for k, v in data.items() if v is not None}
 

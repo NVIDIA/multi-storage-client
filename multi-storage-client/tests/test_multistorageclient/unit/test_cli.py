@@ -334,6 +334,100 @@ def test_sync_command_with_real_files_and_patterns(run_cli):
         assert "Synchronization completed successfully" in stdout
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can list directories without read permission")
+@pytest.mark.parametrize("parallel", [True, False])
+@pytest.mark.parametrize("dryrun", [True, False])
+@pytest.mark.parametrize("permissions", [0, 0o400])
+def test_sync_keeps_target_files_under_an_unreadable_source_prefix(
+    run_cli, tmp_path, monkeypatch, parallel, dryrun, permissions
+):
+    if parallel:
+        monkeypatch.delenv("MSC_SYNC_DISABLE_PARALLEL_LISTING", raising=False)
+    else:
+        monkeypatch.setenv("MSC_SYNC_DISABLE_PARALLEL_LISTING", "1")
+
+    source, target = tmp_path / "source", tmp_path / "target"
+    for root, keys in (
+        (source, ("a/new-first", "b/same", "z/new-last")),
+        (target, ("a/old-first", "b.txt", "b/same", "b/extra", "b2/old-last")),
+    ):
+        for key in keys:
+            path = root / key
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(key)
+
+    output = tmp_path / "plan"
+    args = ["--dryrun", "--dryrun-output-path", str(output)] if dryrun else []
+    (source / "b").chmod(permissions)
+    try:
+        _, stderr = run_cli("sync", str(source), "--target-url", str(target), "--delete-unmatched-files", *args)
+    finally:
+        (source / "b").chmod(0o700)
+
+    assert "Permission denied" in stderr
+    assert (target / "b/same").read_text() == "b/same"
+    assert (target / "b/extra").read_text() == "b/extra"
+    if dryrun:
+        additions = [json.loads(line)["key"] for line in (output / "files_to_add.jsonl").read_text().splitlines()]
+        deletions = [json.loads(line)["key"] for line in (output / "files_to_delete.jsonl").read_text().splitlines()]
+        assert [Path(key).name for key in additions] == ["new-first", "new-last"]
+        assert [Path(key).name for key in deletions] == ["old-first", "b.txt", "old-last"]
+        assert not (target / "a/new-first").exists()
+    else:
+        assert (target / "a/new-first").read_text() == "a/new-first"
+        assert (target / "z/new-last").read_text() == "z/new-last"
+        assert not (target / "a/old-first").exists()
+        assert not (target / "b.txt").exists()
+        assert not (target / "b2/old-last").exists()
+
+
+@pytest.mark.parametrize("source_state", ["empty", "missing", "unreadable"])
+def test_sync_distinguishes_unavailable_from_empty_posix_source(run_cli, tmp_path, source_state):
+    if source_state == "unreadable" and os.geteuid() == 0:
+        pytest.skip("root can list directories without read permission")
+    source, target = tmp_path / "source", tmp_path / "target"
+    target.mkdir()
+    target_file = target / "keep"
+    target_file.write_text("existing")
+    if source_state != "missing":
+        source.mkdir()
+    if source_state == "unreadable":
+        source.chmod(0)
+    try:
+        _, stderr = run_cli(
+            "sync",
+            str(source),
+            "--target-url",
+            str(target),
+            "--delete-unmatched-files",
+            expected_return_code=0 if source_state == "empty" else 1,
+        )
+    finally:
+        if source_state == "unreadable":
+            source.chmod(0o700)
+
+    assert target_file.exists() is (source_state != "empty")
+    if source_state != "empty":
+        assert "No such file or directory" in stderr or "Permission denied" in stderr
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can list directories without read permission")
+def test_ls_reports_unreadable_posix_directories(run_cli, tmp_path):
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    (blocked / "hidden.txt").write_text("hidden")
+    (tmp_path / "public.txt").write_text("public")
+    blocked.chmod(0)
+    try:
+        stdout, stderr = run_cli("ls", "--recursive", "--show-attributes", str(tmp_path))
+    finally:
+        blocked.chmod(0o700)
+    assert "blocked/ [unreadable]" in stdout
+    assert "public.txt" in stdout
+    assert "hidden.txt" not in stdout
+    assert "Permission denied" in stderr
+
+
 def test_ls_command_without_attribute_filter_expression(run_cli):
     with tempfile.TemporaryDirectory() as test_dir:
         # Create test files and subdirectory

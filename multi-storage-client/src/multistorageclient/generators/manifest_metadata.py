@@ -84,7 +84,9 @@ class ManifestMetadataGenerator:
                 for object_metadata in data_storage_provider.list_objects(
                     path="", start_after=start_after, end_at=end_at, show_attributes=True
                 ):
-                    if DEFAULT_MANIFEST_BASE_DIR not in object_metadata.key.split("/"):  # Do not track manifest files
+                    if not object_metadata.unreadable and DEFAULT_MANIFEST_BASE_DIR not in object_metadata.key.split(
+                        "/"
+                    ):
                         manifest_metadata_provider.add_file(path=object_metadata.key, metadata=object_metadata)
 
             with ThreadPoolExecutor(max_workers=num_worker_threads) as executor:
@@ -93,7 +95,7 @@ class ManifestMetadataGenerator:
                     future.result()
         else:
             for object_metadata in data_storage_provider.list_objects(path="", show_attributes=True):
-                if DEFAULT_MANIFEST_BASE_DIR not in object_metadata.key.split("/"):  # Do not track manifest files
+                if not object_metadata.unreadable and DEFAULT_MANIFEST_BASE_DIR not in object_metadata.key.split("/"):
                     manifest_metadata_provider.add_file(path=object_metadata.key, metadata=object_metadata)
 
         manifest_metadata_provider.commit_updates()
