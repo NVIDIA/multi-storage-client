@@ -632,6 +632,39 @@ def test_pathlib_local_and_remote_with_rust_client(
         verify_pathlib(profile="test", prefix="files")
 
 
+@pytest.mark.parametrize(
+    "temp_data_store_type", [tempdatastore.TemporaryPOSIXDirectory, tempdatastore.TemporaryAWSS3Bucket]
+)
+@pytest.mark.parametrize(
+    "get_root",
+    [
+        lambda: msc.Path("msc://test"),
+        lambda: msc.Path("msc://test/"),
+        lambda: msc.Path("msc://test/file.txt").parent,
+        lambda: pickle.loads(pickle.dumps(msc.Path("msc://test"))),
+    ],
+    ids=["no-slash", "slash", "parent", "pickled"],
+)
+def test_profile_root(temp_data_store_type, get_root):
+    msc.shortcuts._STORAGE_CLIENT_CACHE.clear()
+
+    with temp_data_store_type() as temp_data_store:
+        config.setup_msc_config(config_dict={"profiles": {"test": temp_data_store.profile_config_dict()}})
+        file = msc.Path("msc://test/file.txt")
+        directory = msc.Path("msc://test/dir")
+        file.write_bytes(b"a")
+        (directory / "nested.txt").write_bytes(b"b")
+
+        root = get_root()
+        assert sorted(root.iterdir()) == [directory, file]
+        assert root.glob("*.txt") == [file]
+        assert root.exists()
+        assert root.is_dir()
+        assert not root.is_file()
+        assert str(root) == "msc://test/"
+        assert msc.open(f"{root}/file.txt").read() == b"a"
+
+
 @pytest.fixture
 def reference_resolver(tmp_path, catalog_config):
     from test_multistorageclient.unit.utils.catalog import CatalogResolver
