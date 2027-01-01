@@ -13,9 +13,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import gzip
+import io
 import multiprocessing
 import os
 from datetime import UTC, datetime
+from typing import IO, cast
 from unittest.mock import patch
 
 import pytest
@@ -32,6 +35,7 @@ from multistorageclient.utils import (
     get_available_cpu_count,
     glob,
     insert_directories,
+    isolate_download,
     join_paths,
     matches_attribute_filter_expression,
     merge_dictionaries_no_overwrite,
@@ -678,3 +682,59 @@ def test_get_available_cpu_count_in_local_execution(mock_get_cgroup_cpu_limit):
     with patch.dict(os.environ, {}, clear=True):
         result = get_available_cpu_count()
         assert result == multiprocessing.cpu_count()
+
+
+@pytest.mark.parametrize("position", [0, 3, 8])
+def test_isolate_download_text(position: int) -> None:
+    """A failed attempt leaves a text file object unchanged, and a successful one overwrites from the cursor."""
+    file = io.StringIO("existing")
+    file.seek(position)
+    with pytest.raises(OSError, match="connection lost"), isolate_download(file) as destination:
+        assert isinstance(destination, io.StringIO)
+        destination.write("abc")
+        raise OSError("connection lost")
+    assert file.getvalue() == "existing"
+    assert file.tell() == position
+
+    with isolate_download(file) as destination:
+        assert isinstance(destination, io.StringIO)
+        destination.write("abc")
+    assert file.getvalue() == "existing"[:position] + "abc" + "existing"[position + 3 :]
+
+
+@pytest.mark.parametrize("position", [0, 8])
+def test_isolate_download_discards_partial_data_on_interrupt(position: int) -> None:
+    """An interrupted attempt leaves the file object unchanged, with direct writes and with staging."""
+    file = io.BytesIO(b"existing")
+    file.seek(position)
+    with pytest.raises(KeyboardInterrupt), isolate_download(file) as destination:
+        assert not isinstance(destination, str)
+        destination.write(b"abc")
+        raise KeyboardInterrupt
+    assert file.getvalue() == b"existing"
+    assert file.tell() == position
+
+
+def test_isolate_download_passes_through_paths_and_non_seekable_files() -> None:
+    """Paths and file objects that are not seekable are passed to the storage provider as is."""
+    with isolate_download("file.txt") as destination:
+        assert destination == "file.txt"
+
+    read_fd, write_fd = os.pipe()
+    with open(read_fd, "rb"), open(write_fd, "wb") as file, isolate_download(file) as destination:
+        assert destination is file
+
+
+def test_isolate_download_to_gzip_writer() -> None:
+    """A gzip writer is seekable, but it can't seek from the end or be truncated."""
+    buffer = io.BytesIO()
+    with gzip.GzipFile(fileobj=buffer, mode="wb") as file:
+        file.write(b"header:")
+        with pytest.raises(OSError, match="connection lost"), isolate_download(cast(IO, file)) as destination:
+            assert not isinstance(destination, str)
+            destination.write(b"abc")
+            raise OSError("connection lost")
+        with isolate_download(cast(IO, file)) as destination:
+            assert not isinstance(destination, str)
+            destination.write(b"abcdef")
+    assert gzip.decompress(buffer.getvalue()) == b"header:abcdef"

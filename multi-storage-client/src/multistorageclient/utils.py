@@ -16,17 +16,19 @@
 import fnmatch
 import importlib
 import inspect
+import io
 import logging
 import math
 import multiprocessing
 import os
 import re
 import shutil
+import tempfile
 import time
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import IO, TYPE_CHECKING, Any, Optional, cast
 from urllib.parse import ParseResult
 
 from lark import Lark, Transformer
@@ -48,6 +50,44 @@ def _ensure_bytes(data: Any) -> bytes:
 def _decode_buffer(data: Any, encoding: str = "utf-8", errors: str = "strict") -> str:
     """Decode a buffer directly to text without an intermediate Python bytes copy."""
     return str(data, encoding, errors)
+
+
+@contextmanager
+def isolate_download(file: str | IO) -> Generator[str | IO, None, None]:
+    """
+    Provide the destination for one download attempt, so that a failed attempt leaves the file object unchanged.
+
+    An in-memory file object with no data after its cursor is written directly and truncated to its previous size on
+    failure. Any other file object may share its file with other writers, so truncating it could erase their data.
+    The attempt writes to a staging file instead, which is copied to the file object on success.
+
+    Paths are returned as is because providers handle them. Data written to a file object that is not seekable can't be
+    discarded.
+
+    :param file: Destination path or file-like object of the download.
+    :return: Destination to pass to the storage provider.
+    """
+    if isinstance(file, str) or not hasattr(file, "seekable") or not file.seekable():
+        yield file
+        return
+
+    if isinstance(file, (io.BytesIO, io.StringIO)):
+        start = file.tell()
+        end = file.seek(0, os.SEEK_END)
+        file.seek(start)
+        if start >= end:
+            try:
+                yield file
+            except BaseException:
+                file.truncate(end)
+                file.seek(start)
+                raise
+            return
+
+    with io.StringIO() if isinstance(file, io.TextIOBase) else tempfile.TemporaryFile() as staging_file:
+        yield staging_file
+        staging_file.seek(0)
+        shutil.copyfileobj(cast(IO, staging_file), file)
 
 
 def _invoke_batch_transfer(

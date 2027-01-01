@@ -23,6 +23,7 @@ from io import BytesIO, StringIO
 from typing import IO
 
 from .types import StorageProvider
+from .utils import isolate_download
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +80,8 @@ class ReplicaManager:
                 continue
 
         if not file_exists:
-            storage_provider.download_file(remote_path, file)
+            with isolate_download(file) as destination:
+                storage_provider.download_file(remote_path, destination)
 
         if hasattr(file, "seek"):
             file.seek(0)  # type: ignore
