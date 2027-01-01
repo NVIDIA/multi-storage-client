@@ -346,6 +346,8 @@ def test_fsspec_mv_list_rejects_unpaired_sources(posix_fs, path1, path2, error):
         ["data/d/", "data/", True],
         [["data/d/a.txt", "data/c.txt"], "data/d/", False],
         [["data/c.txt", "data/d/a.txt"], ["data/d/a.txt", "data/new.txt"], False],
+        ["data/d/a.txt", ["data/d/a.txt"], False],
+        ["data/d/a.txt", "data/d/./a.txt", False],
     ],
 )
 def test_fsspec_mv_rejects_moves_that_delete_the_copy(posix_fs, path1, path2, recursive):
@@ -366,6 +368,7 @@ def test_fsspec_mv_rejects_moves_that_delete_the_copy(posix_fs, path1, path2, re
         ["data/d", "data/d2", ["data/d2/a.txt", "data/d2/e/b.txt"]],
         [["data/d/e"], "data/d/", ["data/d/a.txt", "data/d/b.txt"]],
         ["data/d/a.txt", "data/d/a.txt", ["data/d/a.txt", "data/d/e/b.txt"]],
+        ["data/d/a.txt", ["data/a.txt"], ["data/a.txt", "data/d/e/b.txt"]],
     ],
 )
 def test_fsspec_mv_near_source(posix_fs, path1, path2, remaining):
@@ -373,3 +376,10 @@ def test_fsspec_mv_near_source(posix_fs, path1, path2, remaining):
     posix_fs.pipe({"data/d/a.txt": b"a", "data/d/e/b.txt": b"b"})
     posix_fs.mv(path1, path2, recursive=True)
     assert posix_fs.find("data/") == remaining
+
+
+def test_fsspec_mv_directory_with_glob_characters_to_parent(posix_fs):
+    """mv() moves the contents of a directory with glob characters in its name to its parent."""
+    posix_fs.pipe("data/d*/a.txt", b"x")
+    posix_fs.mv("data/d*", "data", recursive=True)
+    assert posix_fs.find("data/") == ["data/a.txt"]

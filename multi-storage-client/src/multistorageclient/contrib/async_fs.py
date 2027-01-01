@@ -284,6 +284,7 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
         """
 
         def normalize(path: str) -> str:
+            # Some object stores resolve "." and ".." in keys too, so paths which only differ in them count as the same.
             return posixpath.normpath(self._strip_protocol(path).lstrip("/"))
 
         def contains(directory: str, path: str) -> bool:
@@ -293,10 +294,11 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
         if isinstance(path1, list) and isinstance(path2, list):
             pairs = zip(path1, path2)
         else:
-            # Every copy is at or under the destination, so listing the sources is only needed if they overlap.
-            root = normalize(path2)
-            if not any(contains(root, source) or contains(source, root) for source in sources):
-                return
+            if isinstance(path2, str):
+                # Every copy is at or under the destination, so listing the sources is only needed if they overlap.
+                root = normalize(path2)
+                if not any(contains(root, source) or contains(source, root) for source in sources):
+                    return
             # The rest matches how the parent class pairs the paths.
             paths = self.expand_path(path1, recursive=recursive, maxdepth=maxdepth)
             exists = False
@@ -305,7 +307,10 @@ class MultiStorageAsyncFileSystem(AsyncFileSystem):
                     paths = [p for p in paths if not self.isdir(p)]
                 if not paths:
                     return
-                exists = not path1.endswith("/") and (path2.endswith("/") or self.isdir(path2))
+                if has_magic(path1):
+                    exists = len(paths) == 1
+                elif isinstance(path2, str):
+                    exists = not path1.endswith("/") and (path2.endswith("/") or self.isdir(path2))
             pairs = zip(paths, other_paths(paths, path2, exists=exists, flatten=not isinstance(path1, str)))
 
         directories = [source for source, p in sources.items() if recursive and self.isdir(p)]
